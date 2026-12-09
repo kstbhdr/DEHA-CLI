@@ -4,6 +4,7 @@ import { Message, OAIMessage, ToolCall, sendWithTools, sendWithToolsOpenAICompat
 import { DEHA_TOOLS, executeTool, executeToolAsync, printToolCall } from '../tools';
 import { mcpManager } from '../mcp/manager';
 import { getWorkDir, isHomeDirectory, getActiveTask, setActiveTask, updateActiveTask, completeActiveTask, cancelActiveTask, getPreviousTask, ActiveTaskContext } from '../services/session-memory';
+import { isTaskCancellation } from '../services/conversation-memory-tool';
 import { logger } from '../services/logger';
 import { safeSlice, safeJsonParse } from '../services/text-utils';
 import { getMaxContextTokens } from '../services/token-counter';
@@ -75,6 +76,11 @@ export async function runAgent(
   // aksi halde history'deki <active_task> bloğu bir önceki (bayat) görevi gösterir.
   if (!options.taskAlreadyResolved) {
     resolveTaskForUserMessage(userMessage);
+  }
+  if (!options.stage && getActiveTask()?.taskState === 'CANCELLED' && getActiveTask()?.cancellationReason && (isExplicitContinuation(userMessage) || isExplicitCancellation(userMessage))) {
+    const response = 'Bu görev kullanıcı talimatıyla iptal edildi. Gerekçesi task.md içinde kayıtlı; yeni ve açık bir istek olmadan yeniden başlatılmayacak.';
+    const message: Message = { role: 'assistant', content: response };
+    await onMessage?.(message); return { response, messages: [message] };
   }
 
   // WorkDir'i system prompt'a enjekte et
@@ -262,6 +268,7 @@ function buildTaskReminder(userMessage: string): string {
 }
 
 export function isExplicitCancellation(text: string): boolean {
+  if (isTaskCancellation(text)) return true;
   if (!text) return false;
   const lower = text.toLowerCase().trim();
   const patterns = [
@@ -312,8 +319,8 @@ export function resolveTaskForUserMessage(userMessage: string): ActiveTaskContex
   // 1. Açık iptal
   if (isExplicitCancellation(trimmed)) {
     if (currentTask && currentTask.taskState === 'ACTIVE') {
-      cancelActiveTask();
-      return currentTask;
+      cancelActiveTask(userMessage);
+      return getActiveTask()!;
     }
     return setActiveTask(userMessage, userMessage);
   }
@@ -321,6 +328,7 @@ export function resolveTaskForUserMessage(userMessage: string): ActiveTaskContex
   // 2. Açık devam etme
   if (isExplicitContinuation(trimmed)) {
     if (currentTask) {
+      if (currentTask.taskState === 'CANCELLED' && currentTask.cancellationReason) return currentTask;
       if (currentTask.taskState !== 'ACTIVE') {
         const updated = updateActiveTask({ taskState: 'ACTIVE', recoveryAttemptCount: 0 }) || currentTask;
         addTaskFollowUp(userMessage);

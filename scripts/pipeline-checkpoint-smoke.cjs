@@ -8,8 +8,10 @@ const counts = { planner: 0, coder: 0, judge: 0, chat: 0 };
 const events = []; let serverError, implementing = 0;
 const command = file => '"' + process.execPath + '" ' + file;
 const state = () => {
-  const pointer = JSON.parse(fs.readFileSync(path.join(dir, '.deha/tasks/latest.json'), 'utf8'));
-  return JSON.parse(fs.readFileSync(path.join(dir, '.deha/tasks', pointer.id, 'state.json'), 'utf8'));
+  const session = JSON.parse(fs.readFileSync(path.join(dir, '.deha/session-buffer.json'), 'utf8'));
+  const tasks = path.join(dir, '.deha/sessions', session.conversationId || session.sessionId, 'tasks');
+  const pointer = JSON.parse(fs.readFileSync(path.join(tasks, 'latest.json'), 'utf8'));
+  return JSON.parse(fs.readFileSync(path.join(tasks, pointer.id, 'state.json'), 'utf8'));
 };
 const server = http.createServer(async (req, res) => {
   try {

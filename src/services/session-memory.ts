@@ -11,6 +11,7 @@ import { estimateTokens, estimateMessagesTokens } from './token-counter';
 import { generateRepoMap } from './repo-map';
 import { safeSlice } from './text-utils';
 import { latestProjectCheckpoint, writeCheckpoint } from '../conversations/checkpoint';
+import { ConversationJournal, JournalStatus, journalFor, syncJournal, upsertTask, addNote, writeJournalFiles, appendTranscript, renderJournalContext } from './conversation-journal';
 
 // â”€â”€â”€ Sabitler & Yollar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -239,6 +240,7 @@ export interface ActiveTaskContext {
   startedAt?: string;
   updatedAt?: string;
   completedAt?: string;
+  cancellationReason?: string;
   implementation?: {
     version: 1; phase: 'discovery' | 'implementation'; budget: number; discoveryCalls: number;
     focusedReads: number; deniedCalls: number; changedFiles: string[];
@@ -248,6 +250,7 @@ export interface ActiveTaskContext {
 // â”€â”€â”€ Session state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export interface SessionState {
+  journal?: ConversationJournal;
   sessionId: string;
   conversationId?: string;
   /** DEHA_SESSION_SCOPE'dan gelir; aynı dizinde paralel ajanları izole eder (bkz. sessionScope()). */
@@ -394,8 +397,13 @@ export function shouldLoadSessionForCurrentDir(saved: Partial<SessionState>, tar
 }
 
 export async function appendMessage(message: Message): Promise<void> {
+  const hadTranscript = fs.existsSync(path.join(getSessionStorageDir(), 'conversation.md'));
+  if (message.role === 'user' && typeof message.content === 'string' && !message.content.trimStart().startsWith('<') && /(?:yapma\b|dokunma\b|iptal|vazgeç|because|do not|don't|never\b)/i.test(message.content)) {
+    addNote(journalFor(_state), 'user_instruction', message.content.slice(0, 8000), _state.activeTask?.id);
+  }
   _state.messages.push(message);
   _writeWarmBuffer();
+  try { if (hadTranscript) appendTranscript(getSessionStorageDir(), message.role, message.content || (message.tool_calls ? JSON.stringify(message.tool_calls, null, 2) : null), message.tool_call_id); } catch { /* Machine checkpoints remain authoritative. */ }
   _writeRedis().catch(() => {});
   if (_state.messages.length - _state.flushedCount >= FLUSH_THRESHOLD) {
     await _flushCold(false);
@@ -500,6 +508,10 @@ export function buildStaticContextMessages(
   }
 
   // 3. CONTEXT RECAP / SUMMARY
+  if (options.includeActiveTask !== false && _state.journal && (_state.journal.tasks.length || _state.journal.notes.length)) {
+    result.push({ role: 'user', content: '<conversation_memory>\n' + renderJournalContext(_state.journal) + '\n</conversation_memory>' });
+    result.push({ role: 'assistant', content: 'I will preserve dated tasks and user restrictions. Closed or cancelled items are historical, not current work.' });
+  }
   if (includeSummary && _state.summary) {
     result.push({
       role: 'user',
@@ -576,6 +588,8 @@ export function getPreviousTask(): ActiveTaskContext | null {
 export function setActiveTask(originalUserRequest: string, objective?: string): ActiveTaskContext {
   const now = new Date().toISOString();
   if (_state.activeTask) {
+    const old = syncJournal(_state).tasks.find(t => t.key === 'mission:' + (_state.activeTask!.id || _state.activeTask!.originalUserRequest));
+    if (old && old.status === 'doing') upsertTask(journalFor(_state), { ...old, status: 'blocked', reason: 'A newer user task was selected. Previous work is paused, not the current objective.' });
     _state.previousTask = { ..._state.activeTask };
   }
   const task: ActiveTaskContext = {
@@ -622,6 +636,24 @@ export function getMemoryNamespace(): string {
   return crypto.createHash('sha256').update(JSON.stringify([path.resolve(_state.workDir), _state.conversationId || _state.sessionId])).digest('hex');
 }
 
+export function getConversationJournal(): ConversationJournal { return syncJournal(_state); }
+export function getConversationIdentity(): string { return _state.conversationId || _state.sessionId; }
+export function getConversationRoutingId(): string { const journal = journalFor(_state); return journal.routingId ??= crypto.randomUUID(); }
+export function saveConversationJournal(): void { _writeWarmBuffer(); }
+export function noteUserInstruction(text: string): void {
+  addNote(journalFor(_state), 'user_instruction', text, _state.activeTask?.id); _writeWarmBuffer();
+}
+/** Pipeline records are indexed in the conversation task ledger, never in shared project memory. */
+export function recordPipelineTasks(plan: { id: string; task: string; status: string; missionId?: string; steps: { text: string; status: string; evidence?: string }[] }): void {
+  const journal = journalFor(_state), parentId = plan.missionId;
+  const parent = journal.tasks.find(t => t.key === 'pipeline:' + plan.id);
+  if (parent?.status === 'cancelled') throw new Error('This plan was cancelled; explicitly reopen it before coding.');
+  const status: JournalStatus = ['reviewed', 'applied'].includes(plan.status) ? 'done' : plan.status === 'failed' ? 'blocked' : plan.status === 'coding' ? 'doing' : 'todo';
+  upsertTask(journal, { key: 'pipeline:' + plan.id, title: plan.task, status, source: 'pipeline', parentId });
+  plan.steps.forEach((step, i) => upsertTask(journal, { key: `pipeline:${plan.id}:${i}`, title: step.text, status: step.status as JournalStatus, source: 'pipeline', parentId: 'pipeline:' + plan.id, evidence: step.evidence }));
+  _writeWarmBuffer();
+}
+
 /** BÃ¶lÃ¼mlÃ¼ context deposu (ham) â€” ÅŸema `services/sectioned-context/store.ts` iÃ§inde. */
 export function getWorkspaceContextRaw(): unknown {
   return _state.workspace;
@@ -666,9 +698,20 @@ export function completeActiveTask(): void {
   }
 }
 
-export function cancelActiveTask(): void {
+export function cancelActiveTask(reason?: string): void {
+  if (reason) addNote(journalFor(_state), 'user_instruction', reason, _state.activeTask?.id);
+  if (!_state.activeTask || _state.activeTask.taskState === 'COMPLETE') { _writeWarmBuffer(); return; }
   if (_state.activeTask) {
+    const journal = syncJournal(_state), id = _state.activeTask.id || _state.activeTask.originalUserRequest;
+    const related = new Set([id, ...journal.tasks.filter(t => t.parentId === id && t.key.startsWith('pipeline:')).map(t => t.key)]);
+    for (const task of journal.tasks.filter(t => !['done', 'cancelled', 'superseded'].includes(t.status) && (t.key === 'mission:' + id || related.has(t.parentId || '')))) {
+      upsertTask(journal, { ...task, status: 'cancelled', reason: reason || 'Task execution cancelled; no reason supplied.' });
+    }
+    const brain = (_state.workspace as any)?.brain;
+    const brainOwner = brain?.planTaskId || journal.tasks.find(t => t.source === 'brain' && t.title === brain?.steps?.[0]?.text)?.parentId || id;
+    if (brainOwner === id) for (const step of brain?.steps ?? []) if (!['done', 'cancelled'].includes(step.status)) { step.status = 'cancelled'; step.reason = reason || 'Task execution cancelled.'; }
     _state.activeTask.taskState = 'CANCELLED';
+    _state.activeTask.cancellationReason = reason || 'Task execution cancelled; no reason supplied.';
     _state.activeTask.updatedAt = new Date().toISOString();
     _state.previousTask = { ..._state.activeTask };
     _writeWarmBuffer();
@@ -898,6 +941,18 @@ export async function flushOnExit(): Promise<void> {
 
 function _writeWarmBuffer(): void {
   if (_state.conversationId) claimConversation(_state.conversationId);
+  try {
+    if (!_state.journal) {
+      const file = path.join(getSessionStorageDir(), 'records.json');
+      if (fs.existsSync(file)) {
+        const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as ConversationJournal;
+        if (saved.version === 1 && saved.conversationId === (_state.conversationId || _state.sessionId) && Array.isArray(saved.tasks) && Array.isArray(saved.notes)) _state.journal = saved;
+      }
+    }
+    const dir = getSessionStorageDir(), hasTranscript = fs.existsSync(path.join(dir, 'conversation.md'));
+    writeJournalFiles(dir, syncJournal(_state));
+    if (!hasTranscript) for (const message of _state.messages) appendTranscript(dir, message.role, '[Imported now; original message timestamp unavailable]\n' + (message.content || (message.tool_calls ? JSON.stringify(message.tool_calls) : '')), message.tool_call_id);
+  } catch { /* Keep the JSON session checkpoint even if a Markdown mirror cannot be written. */ }
   // Yüklenen bir sohbetin (başka slotta kaydedilmiş) etiketi bu sürece geçmesin.
   _state.scope = sessionScope();
   // Independent of the project directory: survives a missing/corrupt local buffer

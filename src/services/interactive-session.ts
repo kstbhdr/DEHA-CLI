@@ -47,7 +47,7 @@ export async function initializeInteractiveSession(
   // The original working directory is storage context; tool cwd can be another
   // project (e.g. /content/DEHA-ARC-2). Preserve the task/brain either way.
   setWorkDir(workDir);
-  if (restoreLegacyBrain) recoverBrainFile(true);
+  if (restoreLegacyBrain) recoverBrainFile(); // Never silently adopt an unowned project-wide brain.
   const id = conversationId || getSessionSnapshot().conversationId || createConversationId();
   setConversationId(id);
   syncBrainFile();

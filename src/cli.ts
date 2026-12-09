@@ -18,6 +18,7 @@ import { initCommand } from './commands/init';
 import { runSystemTest } from './commands/test-runner';
 import { loadConversationMessages, getConversationMeta } from './conversations/manager';
 import { conversationOwnedElsewhere } from './services/session-memory';
+import { initializeInteractiveSession } from './services/interactive-session';
 import * as path from 'path';
 import { DEHA_VERSION_LABEL } from './version';
 import { logger } from './services/logger';
@@ -95,6 +96,7 @@ export class DehaCLI {
 
         try {
           if (opts.coderMode && !['agent', 'blocks'].includes(opts.coderMode)) throw new Error('Coder mode must be agent or blocks.');
+          await initializeInteractiveSession(process.cwd(), [], undefined, { resume: !!opts.useSavedPlan });
           const result = await runPipeline(task, config, [], undefined, { planner: opts.planner === false ? false : undefined, judge: opts.judge === false ? false : undefined, coderMode: opts.coderMode, planOnly: opts.planOnly, useSavedPlan: opts.useSavedPlan, checkpoints: opts.checkpoints });
           if (!result.success) process.exitCode = 1;
         } catch (err: unknown) {

@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { randomUUID } from 'crypto';
+import { getConversationRoutingId } from './session-memory';
 import axios from 'axios';
 import * as http from 'http';
 import * as https from 'https';
@@ -39,11 +39,10 @@ const REQUEST_TIMEOUT_MS = 15 * 60 * 1000;
  * Anthropic) but cache entries live per server, so requests with no routing
  * hint can bounce between servers and miss a cache another server already
  * has for the same prefix. xAI's own docs recommend a stable `x-grok-conv-id`
- * header per conversation to stick to one server. One process-lifetime id is
- * enough here — every xai call in this run (Planner/Judge/Chat) shares it.
+ * header per conversation to stick to one server. The persisted conversation
+ * UUID is shared by Chat, tools and pipeline roles and survives resume.
  * https://docs.x.ai/developers/advanced-api-usage/prompt-caching/maximizing-cache-hits
  */
-const XAI_CONV_ID = randomUUID();
 
 async function postWithRetry(url: string, data: any, config: any, retries = 2): Promise<any> {
   const mergedConfig = {
@@ -540,7 +539,7 @@ export async function sendWithToolsOpenAICompat(
   let response;
   try {
     response = await withSpinner(config, 'düşünüyor', () => postWithRetry(`${apiUrl}/chat/completions`, body, {
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...(role.provider === 'xai' ? { 'x-grok-conv-id': getConversationRoutingId() } : {}) },
       timeout: REQUEST_TIMEOUT_MS,
       signal: abortSignal,
     }));
@@ -554,7 +553,7 @@ export async function sendWithToolsOpenAICompat(
     if (shouldRetryWithAutoToolChoice(err, toolChoice)) {
       const fallbackBody = { ...body, tool_choice: 'auto' };
       response = await postWithRetry(`${apiUrl}/chat/completions`, fallbackBody, {
-        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...(role.provider === 'xai' ? { 'x-grok-conv-id': getConversationRoutingId() } : {}) },
         timeout: REQUEST_TIMEOUT_MS,
         signal: abortSignal,
       });
@@ -936,7 +935,7 @@ async function sendOpenAICompat(
   if (openrouterOpts) body.provider = openrouterOpts;
   applyOpenAICompatProviderOptions(body, provider, config);
   const response = await postWithRetry(`${baseUrl}/chat/completions`, body, {
-    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...(provider === 'xai' ? { 'x-grok-conv-id': XAI_CONV_ID } : {}) },
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...(provider === 'xai' ? { 'x-grok-conv-id': getConversationRoutingId() } : {}) },
     timeout: REQUEST_TIMEOUT_MS,
     signal: abortSignal,
   });
@@ -983,7 +982,7 @@ async function streamOpenAICompat(
   if (openrouterOpts) body.provider = openrouterOpts;
   applyOpenAICompatProviderOptions(body, provider, config);
   const response = await postWithRetry(`${baseUrl}/chat/completions`, body, {
-    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...(provider === 'xai' ? { 'x-grok-conv-id': XAI_CONV_ID } : {}) },
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...(provider === 'xai' ? { 'x-grok-conv-id': getConversationRoutingId() } : {}) },
     responseType: 'stream',
     timeout: REQUEST_TIMEOUT_MS,
     signal: abortSignal,

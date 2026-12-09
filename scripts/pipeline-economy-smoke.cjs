@@ -6,6 +6,10 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deha-economy-'));
 const testHome = path.join(dir, 'home'); fs.mkdirSync(testHome);
 fs.writeFileSync(path.join(dir, 'source.cjs'), 'module.exports = "source";');
 const counts = { planner: 0, coder: 0, judge: 0, chat: 0 }; let error, planId;
+const tasksDir = () => {
+  const session = JSON.parse(fs.readFileSync(path.join(dir, '.deha/session-buffer.json'), 'utf8'));
+  return path.join(dir, '.deha/sessions', session.conversationId || session.sessionId, 'tasks');
+};
 const server = http.createServer(async (req, res) => {
   try {
     let raw = ''; for await (const chunk of req) raw += chunk;
@@ -58,11 +62,11 @@ const strip = text => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
     output += chunk.toString(); const text = strip(output);
     if (step === 0 && text.includes('DEHA ❯ ')) { step = 1; child.stdin.write('/plan Create economy.cjs and verify it\n'); }
     if (step === 1 && text.includes('Pipeline: planned / Judge not run')) {
-      planId = JSON.parse(fs.readFileSync(path.join(dir, '.deha/tasks/latest.json'), 'utf8')).id;
+      planId = JSON.parse(fs.readFileSync(path.join(tasksDir(), 'latest.json'), 'utf8')).id;
       assert.equal(counts.coder, 0); step = 2; child.stdin.write('/code\n');
     }
     if (step === 2 && text.includes('Pipeline: applied / Judge not run')) { step = 3; taskOffset = text.length; child.stdin.write('/task\n'); }
-    if (step === 3 && text.slice(taskOffset).includes('Status: applied') && text.slice(taskOffset).includes('[x]')) { step = 4; child.stdin.write('/coderchat\n'); }
+    if (step === 3 && text.slice(taskOffset).includes('Conversation tasks') && text.slice(taskOffset).includes('[x]')) { step = 4; child.stdin.write('/coderchat\n'); }
     if (step === 4 && text.includes('CODER ❯ ')) { step = 5; child.stdin.write('Create direct.cjs using coding tools\n'); }
     if (step === 5 && text.includes('DIRECT_CODER_VERIFIED')) { step = 6; child.stdin.write('/exit\n'); }
   });
@@ -71,9 +75,9 @@ const strip = text => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
   clearTimeout(timer); if (error) throw error;
   assert.equal(code, 0, strip(output).slice(-1600)); assert.equal(step, 6);
   assert.deepEqual(counts, { planner: 2, coder: 4, judge: 0, chat: 0 });
-  const pointer = JSON.parse(fs.readFileSync(path.join(dir, '.deha/tasks/latest.json'), 'utf8'));
+  const pointer = JSON.parse(fs.readFileSync(path.join(tasksDir(), 'latest.json'), 'utf8'));
   assert.equal(pointer.id, planId);
-  const record = JSON.parse(fs.readFileSync(path.join(dir, '.deha/tasks', planId, 'state.json'), 'utf8'));
+  const record = JSON.parse(fs.readFileSync(path.join(tasksDir(), planId, 'state.json'), 'utf8'));
   assert.equal(record.status, 'applied'); assert(record.steps.every(s => s.status === 'done'));
   assert(fs.readFileSync(path.join(dir, 'economy.cjs'), 'utf8').includes('ECONOMY'));
   assert(fs.existsSync(path.join(dir, 'direct.cjs')));

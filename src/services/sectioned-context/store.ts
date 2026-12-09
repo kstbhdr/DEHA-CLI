@@ -19,14 +19,17 @@ function legacyBrainFileName(): string {
   return scope ? `brain.${scope}.md` : 'brain.md';
 }
 
-export type StepStatus = 'todo' | 'doing' | 'done' | 'blocked';
+export type StepStatus = 'todo' | 'doing' | 'done' | 'blocked' | 'cancelled';
 
 export interface BrainStep {
   text: string;
   status: StepStatus;
+  reason?: string;
+  evidence?: string;
 }
 
 export interface BrainState {
+  planTaskId?: string;
   steps: BrainStep[];
   findings: string[];
   decisions: string[];
@@ -124,10 +127,10 @@ export function getBrainFile(): string {
   return path.join(getSessionStorageDir(), 'brain.md');
 }
 
-export function recoverBrainFile(allowLegacy = false): boolean {
+export function recoverBrainFile(allowLegacy = false, forceLegacy = false): boolean {
   try {
     const file = getBrainFile();
-    const raw = fs.readFileSync(fs.existsSync(file) || !allowLegacy ? file : path.join(getWorkDir(), '.deha', legacyBrainFileName()), 'utf-8');
+    const raw = fs.readFileSync(!forceLegacy && (fs.existsSync(file) || !allowLegacy) ? file : path.join(getWorkDir(), '.deha', legacyBrainFileName()), 'utf-8');
     if (!raw.startsWith('# DEHA Brain')) return false;
     const brain = emptyWorkspace().brain;
     let section = '';

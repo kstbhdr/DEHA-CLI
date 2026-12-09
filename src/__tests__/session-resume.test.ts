@@ -135,10 +135,13 @@ describe('Gerçek açılış ve sohbet geri yükleme yolu', () => {
     expect((session.getSessionSnapshot().workspace as any).brain.steps).toEqual([]);
     expect(session.getActiveTask()).toBeNull();
   });
-  it('eski JSON workspace içermiyorsa kalan brain.md planını ve çıkmazları kurtarır', async () => {
+  it('sahipsiz ortak brain otomatik yüklenmez; açık aktarımla eski plan ve çıkmazlar kurtarılır', async () => {
     seed({ ...savedState(), workspace: undefined } as any);
     fs.writeFileSync(path.join(project, '.deha', 'brain.md'), '# DEHA Brain\n\n## Plan\n[x] 1. E17 ölçüldü\n[~] 2. Araştırmayı sürdür\n## Bulgular\n- 17/118\n## Çıkmaz sokaklar — TEKRAR DENEME\n- E18 başarısız\n');
     const { start, session } = await app(); await start(project);
+    const { recoverBrainFile } = await import('../services/sectioned-context/store');
+    expect((session.getSessionSnapshot().workspace as any).brain.steps).toEqual([]);
+    expect(recoverBrainFile(true, true)).toBe(true);
     const workspace = session.getSessionSnapshot().workspace as any;
     expect(workspace.brain.steps[1]).toEqual({ text: 'Araştırmayı sürdür', status: 'doing' });
     expect(workspace.brain.deadEnds).toEqual(['E18 başarısız']);

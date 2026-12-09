@@ -1,5 +1,23 @@
 # Yerel DEHA geliştirme kurulumu
 
+Sohbet kayıtları artık aynı klasörde tarihli `conversation.md`, `task.md`, `secondbrain.md`
+ve `records.json` olarak tutulur. Görevler sabit kimlik, durum, oluşturulma/güncelleme zamanı,
+tamamlanma kanıtı ve iptal gerekçesi taşır. Zamanlar UTC'dir; eski kayıttan taşınan ve asıl
+zamanı bilinmeyen mesajlar açıkça aktarım olarak etiketlenir. `brain.md` uyumluluk için kalır.
+`/task` ve `/memory` yerel dosyaları API çağrısı yapmadan gösterir. JSON kayıtları asıldır;
+Markdown dosyaları otomatik görünüm olduğundan güncellemeler `conversation_memory`, `brain`
+ve build içindeki `task_plan` araçlarıyla yapılmalıdır.
+
+`node scripts/conversation-records-smoke.cjs`, A sohbetinde plan oluşturma, B'de bu plana
+erişimin reddi, çalışan isteğin kullanıcı gerekçesiyle durdurulması ve A'nın ayrı süreçte
+kendi planıyla devam etmesini yerel model sunucusunda test eder. `isolation-smoke.cjs`
+paralel süreçlerin planlarını da ayırır. Hiçbiri ücretli model çağrısı yapmaz.
+
+xAI araç çağrıları ve `tool_choice` tekrar denemesi artık normal Chat ile aynı, sohbet başına
+kalıcı `x-grok-conv-id` kullanır. Yeni sohbet başka kimlik alır; resume kimliği korur.
+Gözetimsiz çalıştırma için mevcut otomatik onay/zaman aşımı davranışı değiştirilmedi.
+Bu değişiklik öncesi sürüm: `backup/pre-conversation-ledger-20261209` (8464a03).
+
 Her sohbetin brain, tampon ve özeti ilgili proje içinde ayrı saklanır:
 `.deha/sessions/<sohbet-id>/brain.md`, `session-buffer.json` ve `summary.md`.
 Aynı projede açılan iki agent da farklı sohbet kimlikleri ve farklı dosyalar kullanır.

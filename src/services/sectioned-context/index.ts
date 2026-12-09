@@ -24,6 +24,8 @@ export const SECTIONED_CONTEXT_PROMPT = `
 Your context is rebuilt every step from four sections:
 1. <task> — the user's original request + follow-up instructions. This is THE job. Never drop it, never claim the user's message is empty.
 2. <brain> (at the very end) — your own persistent plan/notes. Maintain it with the \`brain\` tool:
+   - task.md and secondbrain.md are dated conversation records. Check their current open tasks and restrictions after compaction; closed/cancelled/superseded entries are history, never fresh instructions.
+   - Use conversation_memory to view stable task IDs, add dated decisions, finish work with evidence, and record exact user cancellation reasons. Never revive cancelled work from an old summary or repeat a closed task merely because it appears in history.
    - For multi-step work, start with brain set_plan; mark steps doing/done with update_step.
    - Record important findings (add_finding) and decisions with reasons (add_decision).
    - EVERY approach that failed → add_dead_end with why. Before trying something, check dead ends and do not repeat them.

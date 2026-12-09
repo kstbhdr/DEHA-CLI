@@ -12,6 +12,7 @@ async function child(home, launch, project, marker, id = '') {
   const { initializeInteractiveSession } = require('../dist/services/interactive-session');
   const { executeBrainTool, syncBrainFile } = require('../dist/services/sectioned-context/brain');
   const { getBrainFile } = require('../dist/services/sectioned-context/store');
+  const { createPlan, loadLatestPlan, planPath } = require('../dist/pipeline/task-plan');
   try {
     const restored = await initializeInteractiveSession(launch, [], id || undefined, { resume: !!id });
     if (!id) {
@@ -20,10 +21,12 @@ async function child(home, launch, project, marker, id = '') {
       syncBrainFile();
       await session.appendMessage({ role: 'user', content: marker });
       executeBrainTool({ action: 'set_plan', steps: [marker] });
+      createPlan(project, marker, '- [ ] ' + marker);
     }
     process.send({ ready: true, id: restored.conversationId, brain: getBrainFile(),
       buffer: session.getSessionBufferFile(), project: session.getWorkDir(),
-      namespace: session.getMemoryNamespace(), workspace: session.getSessionSnapshot().workspace });
+      namespace: session.getMemoryNamespace(), workspace: session.getSessionSnapshot().workspace,
+      taskFile: planPath(loadLatestPlan(project)), task: loadLatestPlan(project).task });
     process.on('message', async msg => {
       if (msg.action === 'stop') process.exit(0);
       if (msg.action === 'update') {
@@ -72,6 +75,8 @@ async function parent() {
     assert.notEqual(first.brain, second.brain);
     assert.notEqual(first.buffer, second.buffer);
     assert.notEqual(first.namespace, second.namespace);
+    assert.notEqual(first.taskFile, second.taskFile);
+    assert.equal(first.task, 'PRIVATE_A'); assert.equal(second.task, 'PRIVATE_B');
     assert.equal(path.basename(first.brain), 'brain.md');
     for (const [own, marker, foreign] of [[first, 'PRIVATE_A', 'PRIVATE_B'], [second, 'PRIVATE_B', 'PRIVATE_A']]) {
       assert.ok(own.brain.startsWith(project + path.sep));
@@ -94,6 +99,7 @@ async function parent() {
     assert.equal(restored.brain, first.brain);
     assert.equal(restored.namespace, first.namespace);
     assert.equal(restored.workspace.brain.steps[0].text, 'PRIVATE_A');
+    assert.equal(restored.task, 'PRIVATE_A'); assert.equal(restored.taskFile, first.taskFile);
     await stop(resumed);
     await stop(b);
     const scoped = spawn('SCOPED', '', launch, 'same-scope'); await wait(scoped, 'ready');

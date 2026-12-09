@@ -11,7 +11,7 @@ import { runAgent, summarizeOldToolResults, resolveTaskForUserMessage } from './
 import { isSectionedContextEnabled } from '../services/sectioned-context';
 import { initializeInteractiveSession } from '../services/interactive-session';
 import { syncBrainFile } from '../services/sectioned-context/brain';
-import { getBrainFile } from '../services/sectioned-context/store';
+import { recoverBrainFile } from '../services/sectioned-context/store';
 import { InputQueue } from '../services/input-queue';
 import { handleJobsCommand } from './jobs';
 import { mcpManager } from '../mcp/manager';
@@ -30,6 +30,7 @@ import type { PipelineOptions } from '../pipeline/orchestrator';
 import { configForRole } from '../pipeline/role-config';
 import { CODER_TOOL_NAMES } from '../pipeline/coder';
 import { requiresImplementation } from '../services/implementation-guard';
+import { isTaskCancellation } from '../services/conversation-memory-tool';
 import { getUsageSince, getUsageSnapshot, printSessionSummary, printStats } from '../services/usage-tracker';
 // Tool router kaldırıldı — DEHA her zaman agent modunda çalışır (tool_choice: auto)
 import {
@@ -53,6 +54,9 @@ import {
   getPendingInputs,
   setPendingInputs,
   getActiveTask,
+  cancelActiveTask,
+  noteUserInstruction,
+  getSessionStorageDir,
   updateActiveTask,
   clearActiveTask,
   flushOnExit,
@@ -116,7 +120,7 @@ ${chalk.bold('@dosya.ts sözdizimi:')}
 `;
 
 const COMMAND_SUGGESTIONS = [
-  '/config', '/plan', '/code', '/task', '/coderchat',
+  '/config', '/plan', '/code', '/task', '/memory', '/coderchat',
   '/help', '/new', '/clear', '/model', '/thinking', '/security', '/agent', '/build', '/file', '/architecture',
   '/mcp', '/history', '/oldconversations', '/run', '/python', '/smoketest', '/screenshot',
   '/jobs', '/queue', '/guard', '/ask', '/vision', '/plannerchat', '/judgechat', '/smart', '/pin', '/unpin', '/stats', '/test', '/judge', '/exit',
@@ -125,6 +129,7 @@ const COMMAND_SUGGESTIONS = [
 const PIPELINE_HELP = '\n/config: rol modelleri, aşamalar, token bütçeleri\n/build --checkpoints <görev>: Planner onaylı aşamalar + araçlı Coder\n/plan <görev>: planı hazırla ve kaydet (checkpoint profilinde Coder keşfi dahil)\n/code [görev]: yeni görevde yalnız Coder; kayıtlı checkpoint planında Planner denetimi sürer\n/task: planı göster (API yok)\n/coderchat: Coder modeli ile araçlı kodlama\n/build --no-judge <görev>: bu görevde Judge kapalı\n/smart: açıkken normal sohbet sürer, ama kod/düzeltme/uygulama isteyen mesajlar otomatik Planner+Coder checkpoint akışına yönlendirilir\n';
 
 const PASTE_START = '\x1b[200~';
+const CONVERSATION_MEMORY_HELP = '\n/memory: tarihli kararları ve kısıtları göster (API yok)\n/task: bu sohbetin açık / tamamlanan / iptal edilen işleri\n/task import <plan-id>: eski ortak planı açıkça bu sohbete kopyala\n/memory import-legacy-brain: eski ortak brain dosyasını açıkça aktar\n';
 const PASTE_END = '\x1b[201~';
 const PASTE_PLACEHOLDER_PATTERN = /\[Pasted Content (\d+) chars #(\d+)\]/g;
 
@@ -229,7 +234,7 @@ export async function interactive(
     { resume: options.resume || initialHistory.length > 0 });
   const history: Message[] = [...restored.messages];
   let conversationId: string | null = restored.conversationId;
-  logger.write(chalk.dim(`  🔒 Sohbete özel brain: ${getBrainFile()}\n`));
+  logger.write(chalk.dim(`  🔒 Sohbet kayıtları: ${getSessionStorageDir()} (conversation.md, task.md, secondbrain.md)\n`));
   if (history.length) logger.write(chalk.dim(`  ↩ ${history.length} mesaj ve kayıtlı görev bağlamı yüklendi\n`));
   else if (restored.previousMessages) logger.write(chalk.dim(`  ✦ Yeni sohbet. Önceki sohbet (${restored.previousMessages} mesaj) kayıtlı — devam için: deha --continue  veya  /oldconversations\n`));
 
@@ -303,6 +308,15 @@ export async function interactive(
   const processInput = async (input: string) => {
     const modelInput = input;
     const trimmed = input.trim();
+    if (isTaskCancellation(trimmed)) {
+      const wasComplete = getActiveTask()?.taskState === 'COMPLETE';
+      history.push({ role: 'user', content: trimmed });
+      await appendMessage({ role: 'user', content: trimmed });
+      noteUserInstruction(trimmed); cancelActiveTask(trimmed);
+      const reply = wasComplete ? 'Bu iş zaten tamamlanmış; yeniden yapılmaması talimatın gerekçesiyle kaydedildi.' : 'Görev iptal edildi. Gerekçen sohbetin task.md ve secondbrain.md kayıtlarına eklendi.';
+      history.push({ role: 'assistant', content: reply }); await appendMessage({ role: 'assistant', content: reply });
+      logger.write(reply); return;
+    }
     const modelTrimmed = modelInput.trim();
     if (!trimmed) { return; }
 
@@ -311,7 +325,7 @@ export async function interactive(
         rl.close(); process.exit(0);
       }
 
-      if (trimmed === '/help') { logger.write(HELP_TEXT + PIPELINE_HELP); return; }
+      if (trimmed === '/help') { logger.write(HELP_TEXT + PIPELINE_HELP + CONVERSATION_MEMORY_HELP); return; }
 
       if (trimmed === '/new') {
         if (history.length >= 2) saveConversation(history, config.provider, getActiveModel(config), { conversationId: conversationId ?? undefined });
@@ -377,9 +391,24 @@ export async function interactive(
       }
 
       if (trimmed === '/task') {
-        try { const { loadLatestPlan, planPath } = await import('../pipeline/task-plan'); logger.write(fs.readFileSync(planPath(loadLatestPlan(getWorkDir() || process.cwd())), 'utf8')); }
+        try { logger.write(fs.readFileSync(path.join(getSessionStorageDir(), 'task.md'), 'utf8')); }
         catch { logger.write(chalk.yellow('Kayıtlı plan yok. Önce /plan <görev> kullan.')); }
         return;
+      }
+      if (/^\/task\s+import\s+/.test(trimmed)) {
+        try {
+          const { importLegacyPlan, planPath } = await import('../pipeline/task-plan');
+          const record = importLegacyPlan(getWorkDir(), trimmed.replace(/^\/task\s+import\s+/, '').trim());
+          logger.write(`Eski plan bu sohbete kopyalandı: ${planPath(record)}. Devam için /code.`);
+        } catch (error) { logger.error(String(error)); }
+        return;
+      }
+      if (trimmed === '/memory') {
+        logger.write(fs.readFileSync(path.join(getSessionStorageDir(), 'secondbrain.md'), 'utf8')); return;
+      }
+      if (trimmed === '/memory import-legacy-brain') {
+        const recovered = recoverBrainFile(true, true); syncBrainFile();
+        logger.write(recovered ? 'Eski ortak brain açık isteğinle bu sohbete aktarıldı; özgün dosya korundu.' : 'Aktarılabilecek eski brain bulunamadı.'); return;
       }
       const pipelineCommand = /^\/(build|plan|code)(?:\s|$)/.exec(trimmed);
       if (pipelineCommand) {
@@ -605,6 +634,12 @@ export async function interactive(
     multiline = '';
     const trimmed = input.trim();
     if (!trimmed) { prompt(); return; }
+    if (queue.running && isTaskCancellation(trimmed)) {
+      noteUserInstruction(trimmed); cancelActiveTask(trimmed); activeAbortController?.abort();
+      history.push({ role: 'user', content: trimmed });
+      void appendMessage({ role: 'user', content: trimmed }).catch(error => logger.error(String(error)));
+      logger.write('Görev durduruldu; iptal gerekçesi sohbet kayıtlarına kaydedildi.'); prompt(); return;
+    }
     if (/^\/jobs(?:\s|$)/.test(trimmed)) {
       void handleJobsCommand(trimmed.slice(5).trim())
         .catch(error => logger.error(String(error.message)))

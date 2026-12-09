@@ -10,11 +10,12 @@
 import type { ToolDefinition } from '../ai-service';
 import { BrainState, StepStatus, getWorkspace, saveWorkspace, writeBrainFile } from './store';
 import { estimateTextTokens, oneLine, tokensToChars } from './budget';
+import { getActiveTask } from '../session-memory';
 
 export const BRAIN_TOOL: ToolDefinition = {
   name: 'brain',
   description: [
-    'Your private persistent second brain for this conversation (survives context trimming and restarts). Stored as brain.md in this project\'s .deha/sessions/<conversation-id>/ directory. Never use a shared home-directory brain.',
+    'Your private persistent second brain for this conversation (survives context trimming and restarts). Dated tasks and decisions are mirrored into task.md and secondbrain.md in this project\'s .deha/sessions/<conversation-id>/ directory; brain.md remains a compatibility mirror. Never use a shared home-directory brain.',
     'Use it to keep a plan, record findings/decisions, and — most importantly — record dead ends so you never retry a failed approach.',
     'Actions: set_plan(steps[]), add_step(text), update_step(index, status, text?), set_criteria(text),',
     'add_finding(text), add_decision(text), add_dead_end(text), rewrite(section, items[]) to condense a section, view.',
@@ -30,7 +31,9 @@ export const BRAIN_TOOL: ToolDefinition = {
       },
       steps: { type: 'array', items: { type: 'string' }, description: 'set_plan: ordered plan steps' },
       index: { type: 'number', description: 'update_step: 1-based step number' },
-      status: { type: 'string', enum: ['todo', 'doing', 'done', 'blocked'], description: 'update_step: new status' },
+      status: { type: 'string', enum: ['todo', 'doing', 'done', 'blocked', 'cancelled'], description: 'update_step: new status. Cancelled steps require the user reason/quote.' },
+      reason: { type: 'string', description: 'User reason/quote when cancelling a step' },
+      evidence: { type: 'string', description: 'Concrete file/test/result evidence for completion' },
       text: { type: 'string', description: 'Text for add_* / set_criteria / update_step' },
       section: { type: 'string', enum: ['findings', 'decisions', 'dead_ends', 'steps'], description: 'rewrite: section to replace' },
       items: { type: 'array', items: { type: 'string' }, description: 'rewrite: condensed replacement items' },
@@ -39,8 +42,8 @@ export const BRAIN_TOOL: ToolDefinition = {
   },
 };
 
-const STATUS_MARK: Record<StepStatus, string> = { todo: '[ ]', doing: '[~]', done: '[x]', blocked: '[!]' };
-const VALID_STATUS = new Set<StepStatus>(['todo', 'doing', 'done', 'blocked']);
+const STATUS_MARK: Record<StepStatus, string> = { todo: '[ ]', doing: '[~]', done: '[x]', blocked: '[!]', cancelled: '[-]' };
+const VALID_STATUS = new Set<StepStatus>(['todo', 'doing', 'done', 'blocked', 'cancelled']);
 const MAX_ITEM_CHARS = 600;
 
 function clean(text: unknown): string {
@@ -71,6 +74,7 @@ export function executeBrainTool(input: Record<string, unknown>): string {
       const steps = Array.isArray(input.steps) ? input.steps.map(clean).filter(Boolean) : [];
       if (steps.length === 0) return 'HATA: set_plan için steps[] gerekli.';
       b.steps = planSteps(steps, b.steps);
+      b.planTaskId = getActiveTask()?.id || 'conversation';
       msg = `Plan kaydedildi (${steps.length} adım).`;
       break;
     }
@@ -78,6 +82,7 @@ export function executeBrainTool(input: Record<string, unknown>): string {
       const text = clean(input.text);
       if (!text) return 'HATA: add_step için text gerekli.';
       b.steps.push({ text, status: 'todo' });
+      b.planTaskId ??= getActiveTask()?.id || 'conversation';
       msg = `Adım ${b.steps.length} eklendi.`;
       break;
     }
@@ -86,6 +91,9 @@ export function executeBrainTool(input: Record<string, unknown>): string {
       if (!Number.isInteger(idx) || idx < 0 || idx >= b.steps.length) return `HATA: geçersiz adım numarası (1..${b.steps.length}).`;
       const status = String(input.status ?? '') as StepStatus;
       if (input.status !== undefined && !VALID_STATUS.has(status)) return 'HATA: status todo|doing|done|blocked olmalı.';
+      if (status === 'cancelled' && !String(input.reason ?? '').trim()) return 'HATA: Preserve the user cancellation reason/quote.';
+      if (input.reason) b.steps[idx].reason = String(input.reason).trim().slice(0, 4000);
+      if (input.evidence) b.steps[idx].evidence = String(input.evidence).trim().slice(0, 2000);
       if (input.status !== undefined) b.steps[idx].status = status;
       if (input.text) b.steps[idx].text = clean(input.text);
       msg = `Adım ${idx + 1} → ${b.steps[idx].status}.`;
@@ -112,7 +120,7 @@ export function executeBrainTool(input: Record<string, unknown>): string {
       if (section === 'findings') b.findings = items;
       else if (section === 'decisions') b.decisions = items;
       else if (section === 'dead_ends') b.deadEnds = items;
-      else if (section === 'steps') b.steps = planSteps(items, b.steps);
+      else if (section === 'steps') { b.steps = planSteps(items, b.steps); b.planTaskId = getActiveTask()?.id || 'conversation'; }
       else return 'HATA: section findings|decisions|dead_ends|steps olmalı.';
       msg = `${section} yeniden yazıldı (${items.length} öğe).`;
       break;

@@ -34,7 +34,8 @@ export async function runPipeline(task: string, config: DehaConfig, history: Mes
   }
   const actualTask = saved?.task ?? task;
   if (!actualTask.trim()) throw new Error('A coding task or a saved plan is required.');
-  setActiveTask(actualTask, 'Pipeline: prepare task plan');
+  const mission = setActiveTask(actualTask, 'Pipeline: prepare task plan');
+  if (saved) { saved.missionId = mission.id; savePlan(saved); }
   try {
     const checkpointMode = !!saved?.checkpoints?.length || (options.checkpoints ?? config.pipeline.checkpoints ?? false);
     const result = checkpointMode

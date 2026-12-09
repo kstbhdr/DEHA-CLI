@@ -19,7 +19,8 @@
  */
 
 import type { Message } from '../ai-service';
-import { buildStaticContextMessages } from '../session-memory';
+import { buildStaticContextMessages, getConversationJournal } from '../session-memory';
+import { renderJournalContext } from '../conversation-journal';
 import {
   SectionBudgets, SectionRatios, computeSectionBudgets, estimateTextTokens, oneLine, tokensToChars, truncateMiddle,
 } from './budget';
@@ -81,6 +82,7 @@ const INTERNAL_MESSAGE_PATTERNS = [
   /^\[DEHA BAĞLAM NOTU\]/,
   /^<tool_result/,
   /^<brain>/,
+  /^<conversation_memory>/,
   /^\[tool calls\]$/,
 ];
 
@@ -237,7 +239,11 @@ export class TurnContextAssembler {
 
     // 1. Görev + 2. Plan — kullanılmayan pay tool bölümüne akar
     const taskText = renderTaskAnchor(budgets.task, input.userMessage);
-    const planBody = renderBrain(ws.brain, budgets.plan);
+    const journal = getConversationJournal();
+    const memoryChars = Math.min(4000, tokensToChars(Math.floor(budgets.plan * 0.4)));
+    const memory = journal.tasks.length || journal.notes.length ? renderJournalContext(journal, memoryChars) : '';
+    const brainBudget = Math.max(0, budgets.plan - estimateTextTokens(memory) - 10);
+    const planBody = [memory, renderBrain(ws.brain, brainBudget)].filter(Boolean).join('\n');
     const taskTokens = estimateTextTokens(taskText);
     const planTokens = estimateTextTokens(planBody);
     const toolsBudget = budgets.tools + Math.max(0, budgets.task - taskTokens) + Math.max(0, budgets.plan - planTokens);
@@ -266,7 +272,7 @@ export class TurnContextAssembler {
     const original = getActiveTask()?.originalUserRequest || input.userMessage;
     const brainBlock = [
       BRAIN_BLOCK_MARKER,
-      brainIsEmpty(ws.brain)
+      brainIsEmpty(ws.brain) && !memory
         ? '(henüz plan yok — çok adımlı bir işse önce `brain` aracıyla set_plan yap; denenip işe yaramayan her yaklaşımı add_dead_end ile kaydet)'
         : planBody,
       '</brain>',

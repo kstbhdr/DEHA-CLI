@@ -71,6 +71,8 @@ JUDGE_MODEL=grok-3
 
 Interactive Chat keeps its own coding tools and model. `/config` selects independent role models, optional stages and token budgets. The **Basit** profile uses Planner checkpoints and a tool-using Coder: each phase must be approved before the next opens. Use `/build --checkpoints <task>` to try it, or `/code` to resume the saved plan. See [pipeline behavior and verification](PIPELINE.md).
 
+Every conversation keeps private, dated `conversation.md`, `task.md` and `secondbrain.md` files under `.deha/sessions/<conversation-id>/`. `/task` shows its task ledger; `/memory` shows decisions and restrictions. Completed and cancelled work remains dated history, including the user's cancellation reason. Build plan pointers are private to that conversation too.
+
 ```bash
 # Interactive mode (her açılış yeni, boş sohbet)
 deha

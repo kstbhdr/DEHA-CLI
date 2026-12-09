@@ -15,6 +15,7 @@ import { editFile, insertLines, deleteLines } from './edit';
 import { logger } from '../services/logger';
 import { safeSlice } from '../services/text-utils';
 import { BRAIN_TOOL, executeBrainTool } from '../services/sectioned-context/brain';
+import { CONVERSATION_MEMORY_TOOL, executeConversationMemory } from '../services/conversation-memory-tool';
 import { backgroundJobsEnabled, startBackgroundJob, waitBackgroundJob, listBackgroundJobs, cancelBackgroundJob } from './background-jobs';
 import { getWorkDir } from '../services/session-memory';
 // vision tool requires DehaConfig, handled separately in agent.ts
@@ -22,6 +23,7 @@ import { getWorkDir } from '../services/session-memory';
 // ─── Tool definitions (Claude API schema) ──────────────────────────────────
 
 export const DEHA_TOOLS: ToolDefinition[] = [
+  CONVERSATION_MEMORY_TOOL,
   {
     name: 'read_file',
     description: 'Read the contents of a file. Use for code analysis, debugging, or file inspection.',
@@ -488,6 +490,7 @@ export function executeTool(name: string, input: Record<string, unknown>): strin
       case 'diff_files':      return toolDiffFiles(inp as any);
       case 'find_files':      return toolFindFiles(inp as any);
       case 'brain':           return executeBrainTool(input);
+      case 'conversation_memory': return executeConversationMemory(input);
       // Async toollar için placeholder — agent.ts'te executeToolAsync kullanılır
       case 'start_job':
       case 'wait_job':
@@ -519,6 +522,7 @@ export async function executeToolAsync(
   config?: import('../config').DehaConfig,
   abortSignal?: AbortSignal,
 ): Promise<string> {
+  if (name === 'conversation_memory') return executeConversationMemory(input);
   input = resolveProjectInput(name, input);
   try {
     switch (name) {
@@ -676,7 +680,7 @@ function listRecursive(base: string, dir: string, depth: number, maxDepth: numbe
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   const lines: string[] = [];
   for (const e of entries) {
-    if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist') continue;
+    if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist' || e.name === '.deha') continue;
     const isDir = e.isDirectory();
     lines.push(`${indent}${isDir ? '📁' : '📄'} ${e.name}`);
     if (isDir) {
@@ -908,7 +912,7 @@ function searchDir(
   const entries = fs.readdirSync(dir, { withFileTypes: true });
 
   for (const e of entries) {
-    if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist') continue;
+    if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist' || e.name === '.deha') continue;
     const full = path.join(dir, e.name);
 
     if (e.isDirectory()) {
@@ -1011,7 +1015,7 @@ function toolFindFiles(inp: { pattern: string; directory: string; max_results?: 
     } catch { return; }
     
     for (const e of entries) {
-      if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist') continue;
+      if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist' || e.name === '.deha') continue;
       
       const fullPath = path.join(currentDir, e.name);
       const relPath = path.relative(dir, fullPath).replace(/\\/g, '/'); // Normalize to forward slash for minimatch
