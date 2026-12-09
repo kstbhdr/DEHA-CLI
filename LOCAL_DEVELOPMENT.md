@@ -18,6 +18,18 @@ sunucusuyla terminal `deha build` komutunun başarıda 0, hatada 1 ile çıktı�
 çıkmadan görev kaydını yazıp Redis bağlantısını kapattığını doğrular. İlk bağlantı
 henüz kurulurken gelen kaydetme/kapanış çağrıları aynı bağlantı sözünü bekler.
 
+Onay menüleri ve `/model` / `/config` sihirbazları terminal girişini tek sahipli
+olarak alır. Menü kapanınca asıl stdin, raw mode ve sohbet pipe'ı geri yüklenir;
+yalnız readline.resume() kullanmak Linux'ta sonraki mesajı kilitliyordu. Menü
+cevapları sohbet kuyruğuna düşmez. Bekleyen mesaj önce diske kaydedilir, ardından
+"Sıraya eklendi" bildirimi gösterilir. Otomatik izin / zaman aşımı seçimi değişmez.
+
+Linux'ta gerçek TTY regresyonu: `python3 scripts/interactive-tty-smoke.py`.
+Otomatik izin yolu: `python3 scripts/interactive-tty-smoke.py dist/index.js timeout`.
+Test ayrı bir PTY, geçici ev dizini ve yerel sahte model kullanır; gerçek OAuth
+kodlarını veya API hesaplarını kullanmaz. Windows'taki pipe testleri bu terminal
+modu hatasını yakalayamadığından VPS dağıtımında bu kontrol ayrıca çalıştırılır.
+
 xAI araç çağrıları ve `tool_choice` tekrar denemesi artık normal Chat ile aynı, sohbet başına
 kalıcı `x-grok-conv-id` kullanır. Yeni sohbet başka kimlik alır; resume kimliği korur.
 Gözetimsiz çalıştırma için mevcut otomatik onay/zaman aşımı davranışı değiştirilmedi.

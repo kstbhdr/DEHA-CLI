@@ -18,6 +18,7 @@ import { BRAIN_TOOL, executeBrainTool } from '../services/sectioned-context/brai
 import { CONVERSATION_MEMORY_TOOL, executeConversationMemory } from '../services/conversation-memory-tool';
 import { backgroundJobsEnabled, startBackgroundJob, waitBackgroundJob, listBackgroundJobs, cancelBackgroundJob } from './background-jobs';
 import { getWorkDir } from '../services/session-memory';
+import { withTerminalInput } from '../services/terminal-input';
 // vision tool requires DehaConfig, handled separately in agent.ts
 
 // ─── Tool definitions (Claude API schema) ──────────────────────────────────
@@ -700,6 +701,10 @@ let autoAllowDangerousCommands = false;
 const APPROVAL_TIMEOUT_MS = Math.max(10_000, Number(process.env.DEHA_APPROVAL_TIMEOUT_MS) || 5 * 60_000);
 
 async function promptWithTimeout<T extends { action: string }>(question: Record<string, unknown>, timeoutValue: string): Promise<T> {
+  return withTerminalInput(() => runPromptWithTimeout<T>(question, timeoutValue));
+}
+
+async function runPromptWithTimeout<T extends { action: string }>(question: Record<string, unknown>, timeoutValue: string): Promise<T> {
   const inquirer = await import('inquirer').then(m => m.default || m);
   const baseMessage = question.message as string;
   const deadline = Date.now() + APPROVAL_TIMEOUT_MS;

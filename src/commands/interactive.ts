@@ -13,6 +13,7 @@ import { initializeInteractiveSession } from '../services/interactive-session';
 import { syncBrainFile } from '../services/sectioned-context/brain';
 import { recoverBrainFile } from '../services/sectioned-context/store';
 import { InputQueue } from '../services/input-queue';
+import { registerTerminalInputOwner, withTerminalInput } from '../services/terminal-input';
 import { handleJobsCommand } from './jobs';
 import { mcpManager } from '../mcp/manager';
 import { handleMcpCommand } from '../mcp/commands';
@@ -197,6 +198,7 @@ export async function interactive(
   const isAIActive = () => activeAbortController !== null;
 
   const onGlobalKeypress = (_str: string, key: { name?: string; ctrl?: boolean } | undefined) => {
+    if (modalActive) return;
     if (key?.name === 'escape' && activeAbortController) {
       activeAbortController.abort();
       process.stdout.write(chalk.red('\n[İptal edildi - ESC]\n'));
@@ -247,12 +249,35 @@ export async function interactive(
 
   let closed = false;
   const prompt = () => {
-    if (closed) return;
+    if (closed || modalActive) return;
     const labels = { chat: 'DEHA', planner: 'PLANNER', coder: 'CODER', judge: 'JUDGE' };
     rl.setPrompt(queue.running ? chalk.yellow('SIRAYA ❯ ') : chalk.bold.cyan(`${labels[activeRole]}${smartMode ? chalk.yellow('⚡') : ''} ❯ `));
     rl.prompt(true);
     lastSuggestion = getInlineSuggestion(rl.line);
   };
+  const releaseTerminalOwner = registerTerminalInputOwner({
+    suspend: () => {
+      modalActive = true;
+      rl.pause();
+      // A paused Transform is insufficient: its pipe still receives prompt answers.
+      process.stdin.unpipe(pasteInput.stream);
+    },
+    restore: () => {
+      if (closed) return;
+      // Inquirer closes its own readline and pauses the shared stdin. Restore BOTH
+      // the real terminal and our Transform; rl.resume() alone cannot restart it.
+      if (process.stdin.isTTY) {
+        process.stdin.setRawMode(true);
+        process.stdout.write('\x1b[?2004h');
+      }
+      process.stdin.unpipe(pasteInput.stream);
+      process.stdin.pipe(pasteInput.stream);
+      modalActive = false;
+      rl.resume();
+      process.stdin.resume();
+      prompt();
+    },
+  });
 
   // /build, /plan, /code ve smart-mod otomatik yönlendirmesi ortak bu yoldan geçer.
   const runPipelineTask = async (task: string, options: PipelineOptions, rawUserText: string) => {
@@ -358,10 +383,8 @@ export async function interactive(
       if (trimmed === '/version' || isVersionQuestion(trimmed)) { logger.write(chalk.cyan(`${DEHA_VERSION_LABEL}\n`)); return; }
 
       if (trimmed === '/model' || trimmed === '/config') {
-        modalActive = true;
-        rl.pause();
-        try { if (trimmed === '/config') await pipelineSetup(config); else await modelSetup(config); } catch (err: any) { if (err.name !== 'ExitPromptError') logger.error(chalk.red('\n✗ ') + (err instanceof Error ? err.message : String(err))); }
-        finally { rl.resume(); modalActive = false; }
+        try { await withTerminalInput(async () => { if (trimmed === '/config') await pipelineSetup(config); else await modelSetup(config); }); }
+        catch (err: any) { if (err.name !== 'ExitPromptError') logger.error(chalk.red('\n✗ ') + (err instanceof Error ? err.message : String(err))); }
         return;
       }
 
@@ -691,8 +714,9 @@ export async function interactive(
       } else logger.write('  Kullanım: /queue | /queue run | /queue clear | /queue remove <n>');
       prompt(); return;
     }
-    if (queue.running) logger.write(chalk.yellow(`  ⏳ Sıraya eklendi (#${queue.pending.length + 1}): ${trimmed.replace(/\s+/g, ' ').slice(0, 100)}`));
+    const wasRunning = queue.running;
     queue.enqueue(input);
+    if (wasRunning) logger.write(chalk.yellow(`  ⏳ Sıraya eklendi (#${queue.pending.length}): ${trimmed.replace(/\s+/g, ' ').slice(0, 100)}`));
     prompt();
   });
   if (restoredPending.length) {
@@ -702,7 +726,7 @@ export async function interactive(
 
   rl.on('SIGINT', async () => { if (activeAbortController) activeAbortController.abort(); else { await exitCleanup(history, config, conversationId, sessionUsageSnapshot); process.exit(0); } });
   process.once('SIGTERM', async () => { await exitCleanup(history, config, conversationId, sessionUsageSnapshot); process.exit(0); });
-  rl.on('close', () => { closed = true; queue.stop(); pasteInput.stream.removeListener('keypress', onGlobalKeypress); process.stdin.unpipe(pasteInput.stream); pasteInput.cleanup(); if (process.stdin.isTTY) { process.stdout.write('\x1b[?2004l'); process.stdin.setRawMode(false); } });
+  rl.on('close', () => { closed = true; releaseTerminalOwner(); queue.stop(); pasteInput.stream.removeListener('keypress', onGlobalKeypress); process.stdin.unpipe(pasteInput.stream); pasteInput.cleanup(); if (process.stdin.isTTY) { process.stdout.write('\x1b[?2004l'); process.stdin.setRawMode(false); } });
   queue.start();
   if (!queue.running) prompt();
 }
