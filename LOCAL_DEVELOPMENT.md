@@ -1,5 +1,12 @@
 # Yerel DEHA geliştirme kurulumu
 
+Otomatik keşif kotası ve yalnız okuma sayısıyla görevi durdurma kaldırıldı.
+`DEHA_IMPLEMENTATION_GUARD` ve `DEHA_DISCOVERY_CALLS` eski .env dosyalarında kalsa
+bile bir sınırı yeniden etkinleştirmez. Eski sohbetlerdeki implementation sayaçları
+yalnız tarihsel veri olarak korunur. `/guard` eski komutla uyumluluk için sadece
+bu kaldırılma bilgisini gösterir; sıfırlanacak sayaç yoktur. `/smart` görev niyeti
+sınıflandırması sürer, ancak bu sınıflandırma araç erişimini kısıtlamaz.
+
 Sohbet kayıtları artık aynı klasörde tarihli `conversation.md`, `task.md`, `secondbrain.md`
 ve `records.json` olarak tutulur. Görevler sabit kimlik, durum, oluşturulma/güncelleme zamanı,
 tamamlanma kanıtı ve iptal gerekçesi taşır. Zamanlar UTC'dir; eski kayıttan taşınan ve asıl

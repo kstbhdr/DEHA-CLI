@@ -34,7 +34,7 @@ export const DEHA_TOOLS: ToolDefinition[] = [
         path:       { type: 'string', description: 'File path (absolute or relative)' },
         start_line: { type: 'number', description: 'Start line (optional)' },
         end_line:   { type: 'number', description: 'End line (optional)' },
-        purpose:    { type: 'string', description: 'Specific next edit or concrete runtime error requiring this read. Required for focused reads after implementation discovery budget is exhausted.' },
+        purpose:    { type: 'string', description: 'Optional reason for reading this file or exact range.' },
       },
       required: ['path'],
     },

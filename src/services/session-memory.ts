@@ -246,6 +246,7 @@ export interface ActiveTaskContext {
   updatedAt?: string;
   completedAt?: string;
   cancellationReason?: string;
+  /** Historical counters from older versions; retained for restore compatibility, never enforced. */
   implementation?: {
     version: 1; phase: 'discovery' | 'implementation'; budget: number; discoveryCalls: number;
     focusedReads: number; deniedCalls: number; changedFiles: string[];

@@ -88,7 +88,7 @@ export async function runCoderAgent(record: TaskPlan, config: DehaConfig, feedba
     coderConfig, context, signal,
     PIPELINE_CODER_PROMPT + '\n[CODER STAGE] Your COMPLETE tag finishes only this stage; the pipeline checks pending task_plan steps separately.',
     undefined,
-    { taskAlreadyResolved: true, completeTask: false, sectioned: true, implementationGuard: true, appendUserMessage: true, stage: {
+    { taskAlreadyResolved: true, completeTask: false, sectioned: true, appendUserMessage: true, stage: {
       allowedTools: phase ? CODER_TOOL_NAMES.filter(n => !['run_terminal', 'run_python', 'git', 'start_job', 'wait_job', 'list_jobs', 'cancel_job', 'brain'].includes(n)) : CODER_TOOL_NAMES,
       beforeTool: (name, input) => {
         if (!phase) return undefined;

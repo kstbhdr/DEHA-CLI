@@ -12,7 +12,6 @@ import { TurnContextAssembler, createTurnAssembler, isSectionedContextEnabled, S
 import { resolveTotalContextTokens } from '../services/sectioned-context';
 import { computeOutputReserve } from '../services/sectioned-context/budget';
 import { backgroundJobsEnabled, BACKGROUND_JOB_NAMES, BACKGROUND_JOBS_PROMPT, blockingJobsForActiveTask, listBackgroundJobs } from '../tools/background-jobs';
-import { createImplementationGuard, ImplementationGuard, IMPLEMENTATION_GUARD_PROMPT } from '../services/implementation-guard';
 
 /** WorkDir bilgisini config'e system prompt olarak enjekte et */
 export function injectWorkDir(config: DehaConfig, customSystemPrompt?: string): DehaConfig {
@@ -60,7 +59,7 @@ export async function runAgent(
   abortSignal?: AbortSignal,
   customSystemPrompt?: string,
   onMessage?: OnMessage,
-  options: { taskAlreadyResolved?: boolean; sectioned?: boolean; implementationGuard?: boolean; completeTask?: boolean; stage?: AgentStage; appendUserMessage?: boolean } = {},
+  options: { taskAlreadyResolved?: boolean; sectioned?: boolean; completeTask?: boolean; stage?: AgentStage; appendUserMessage?: boolean } = {},
 ): Promise<AgentResult> {
   if (options.appendUserMessage) history = [...history, { role: 'user', content: userMessage }];
   const mcpTools = mcpManager.getAnthropicTools();
@@ -85,8 +84,7 @@ export async function runAgent(
 
   // WorkDir'i system prompt'a enjekte et
   let enrichedConfig = injectWorkDir(config, customSystemPrompt);
-  const implementation = (options.implementationGuard ?? !customSystemPrompt) ? createImplementationGuard(userMessage) : undefined;
-  if (implementation) enrichedConfig.systemPrompt += IMPLEMENTATION_GUARD_PROMPT;
+  if (getActiveTask()?.implementation) enrichedConfig.systemPrompt += '\n[LEGACY NOTICE] Automatic discovery/inspection quotas have been removed. Any old discovery-limit or forced-implementation notices in restored history no longer apply. Continue the user task with the reads, checks and edits it needs.';
   if (backgroundJobsEnabled()) {
     enrichedConfig.systemPrompt += BACKGROUND_JOBS_PROMPT;
     const activeId = getActiveTask()?.id;
@@ -108,11 +106,11 @@ export async function runAgent(
 
   // Claude → native tool calling
   if (config.provider === 'claude') {
-    return runAgentClaude(userMessage, enrichedConfig, history, allTools, abortSignal, onMessage, assembler, implementation, options.completeTask, options.stage);
+    return runAgentClaude(userMessage, enrichedConfig, history, allTools, abortSignal, onMessage, assembler, options.completeTask, options.stage);
   }
 
   // OpenAI-uyumlu providerlar (DeepSeek, OpenAI, OpenRouter, xAI, custom)
-  return runAgentOpenAI(userMessage, enrichedConfig, history, allTools, abortSignal, onMessage, assembler, implementation, options.completeTask, options.stage);
+  return runAgentOpenAI(userMessage, enrichedConfig, history, allTools, abortSignal, onMessage, assembler, options.completeTask, options.stage);
 }
 
 function logAssemblerStats(stats: BuildStats): void {
@@ -475,7 +473,6 @@ async function runAgentClaude(
   abortSignal?: AbortSignal,
   onMessage?: OnMessage,
   assembler?: TurnContextAssembler,
-  implementation?: ImplementationGuard,
   completeTask = true,
   stage?: AgentStage,
 ): Promise<AgentResult> {
@@ -495,8 +492,6 @@ async function runAgentClaude(
   let inlineRetryRounds = 0;
   let contextRecoveryAttempts = 0;
   let jobCompletionRetries = 0;
-  let readOnlyStreak = 0;
-  let readOnlyNudges = 0;
   let jobWaitRounds = 0;
   const turnBudget = computeTurnBudgetTokens(config, allTools as unknown[]);
 
@@ -680,18 +675,17 @@ async function runAgentClaude(
     for (const tc of effectiveToolCalls) {
       printToolCall(tc.name, tc.input);
       const available = !stage?.allowedTools || stage.allowedTools.includes(tc.name) || stage.tools?.some(t => t.definition.name === tc.name);
-      const denied = !available ? `HATA: Tool ${tc.name} is not enabled for this role. Use its available coding tools.` : stage?.beforeTool?.(tc.name, tc.input) ?? implementation?.before(tc.name, tc.input);
+      const denied = !available ? `HATA: Tool ${tc.name} is not enabled for this role. Use its available coding tools.` : stage?.beforeTool?.(tc.name, tc.input);
       const local = stage?.tools?.find(t => t.definition.name === tc.name);
       const result = denied ?? await (local ? local.execute(tc.input) : runTool(tc.name, tc.input, config, abortSignal));
       if (!denied) await stage?.onToolResult?.(tc.name, tc.input, result);
-      const phaseNote = denied ? undefined : implementation?.after(tc.name, tc.input, result);
       const compactedResult = compactToolResultForModel(tc.name, result);
       const previewText = compactedResult.trim();
       const preview = previewText.length === 0
         ? chalk.red('(boş sonuç — timeout veya bağlantı hatası olabilir)')
         : chalk.gray(previewText.length > 200 ? previewText.slice(0, 200) + '…' : previewText);
       logger.write(chalk.dim('    → ') + preview);
-      toolResultBlocks.push(`<tool_result name="${tc.name}" id="${tc.id}">\n${compactedResult}${phaseNote ? '\n\n' + phaseNote : ''}\n</tool_result>`);
+      toolResultBlocks.push(`<tool_result name="${tc.name}" id="${tc.id}">\n${compactedResult}\n</tool_result>`);
       pendingRecords.push({ name: tc.name, input: tc.input, result: compactedResult });
       finalText = text;
 
@@ -707,10 +701,6 @@ async function runAgentClaude(
       }
     }
 
-    // Okuma-sadece tıkanma tespiti: bu round'da çağrılan TÜM araçlar salt inceleme miydi?
-    const allReadOnlyRound = effectiveToolCalls.every(tc => isReadOnlyToolCall(tc.name, tc.input));
-    readOnlyStreak = allReadOnlyRound ? readOnlyStreak + 1 : 0;
-    let readOnlyHalt = false;
 
     // Round budget awareness — job-wait round'larda round sabit kaldığı için
     // (round'u sayılmaz) burayı atla, yoksa "X tur kullanıldı" uyarısı her
@@ -722,16 +712,6 @@ async function runAgentClaude(
       }
       if (round === 50) {
         budgetWarning = '\n[SYSTEM WARNING] 50 tool rounds used. Is the task still incomplete? Work efficiently, avoid unnecessary repetition.';
-      }
-    }
-    if (readOnlyStreak >= READ_ONLY_STREAK_THRESHOLD) {
-      readOnlyStreak = 0;
-      readOnlyNudges++;
-      if (readOnlyNudges > MAX_READ_ONLY_NUDGES) {
-        readOnlyHalt = true;
-      } else {
-        budgetWarning += readOnlyStallWarning(READ_ONLY_STREAK_THRESHOLD);
-        logger.write(chalk.yellow(`  ⚠ ${READ_ONLY_STREAK_THRESHOLD} round üst üste sadece okuma — modele aksiyona geçmesi hatırlatıldı.\n`));
       }
     }
 
@@ -754,22 +734,6 @@ async function runAgentClaude(
         await pushMessage({ role: 'user', content: notices.join('\n') });
         logger.write(chalk.yellow('  ↻ Aynı inceleme sonucu tekrarlandı; modele mevcut kanıtı kullanması hatırlatıldı.'));
       }
-    }
-    if (readOnlyHalt) {
-      finalText = describeReadOnlyStall(READ_ONLY_STREAK_THRESHOLD * (MAX_READ_ONLY_NUDGES + 1));
-      updateActiveTask({ taskState: 'INTERRUPTED' });
-      await pushMessage({ role: 'assistant', content: finalText });
-      logger.write('\n' + chalk.bold.cyan('DEHA:'));
-      logger.raw(chalk.red(finalText));
-      logger.raw('\n');
-      break;
-    }
-    if (implementation?.shouldStop) {
-      finalText = implementation.stopMessage;
-      updateActiveTask({ taskState: 'INTERRUPTED' });
-      await pushMessage({ role: 'assistant', content: finalText });
-      logger.write(chalk.yellow(finalText));
-      break;
     }
   }
 
@@ -797,7 +761,6 @@ async function runAgentOpenAI(
   abortSignal?: AbortSignal,
   onMessage?: OnMessage,
   assembler?: TurnContextAssembler,
-  implementation?: ImplementationGuard,
   completeTask = true,
   stage?: AgentStage,
 ): Promise<AgentResult> {
@@ -824,8 +787,6 @@ async function runAgentOpenAI(
   let inlineRetryRounds = 0;
   let contextRecoveryAttempts = 0;
   let jobCompletionRetries = 0;
-  let readOnlyStreak = 0;
-  let readOnlyNudges = 0;
   let jobWaitRounds = 0;
   const turnBudget = computeTurnBudgetTokens(config, allTools as unknown[]);
 
@@ -1063,11 +1024,10 @@ async function runAgentOpenAI(
     for (const tc of effectiveToolCalls) {
       printToolCall(tc.name, tc.input);
       const available = !stage?.allowedTools || stage.allowedTools.includes(tc.name) || stage.tools?.some(t => t.definition.name === tc.name);
-      const denied = !available ? `HATA: Tool ${tc.name} is not enabled for this role. Use its available coding tools.` : stage?.beforeTool?.(tc.name, tc.input) ?? implementation?.before(tc.name, tc.input);
+      const denied = !available ? `HATA: Tool ${tc.name} is not enabled for this role. Use its available coding tools.` : stage?.beforeTool?.(tc.name, tc.input);
       const local = stage?.tools?.find(t => t.definition.name === tc.name);
       const result = denied ?? await (local ? local.execute(tc.input) : runTool(tc.name, tc.input, config, abortSignal));
       if (!denied) await stage?.onToolResult?.(tc.name, tc.input, result);
-      const phaseNote = denied ? undefined : implementation?.after(tc.name, tc.input, result);
       const compactedResult = compactToolResultForModel(tc.name, result);
       const previewText = compactedResult.trim();
       const preview = previewText.length === 0
@@ -1091,24 +1051,13 @@ async function runAgentOpenAI(
       await pushMessage({
         role: 'tool',
         tool_call_id: tc.id,
-        content: compactedResult + (phaseNote ? '\n\n' + phaseNote : '') + (inspectionNotice ? '\n\n' + inspectionNotice : ''),
+        content: compactedResult + (inspectionNotice ? '\n\n' + inspectionNotice : ''),
       });
       if (inspectionNotice) logger.write(chalk.yellow('  ↻ Aynı inceleme sonucu tekrarlandı; modele mevcut kanıtı kullanması hatırlatıldı.'));
 
       finalText = text;
     }
-    if (implementation?.shouldStop) {
-      finalText = implementation.stopMessage;
-      updateActiveTask({ taskState: 'INTERRUPTED' });
-      await pushMessage({ role: 'assistant', content: finalText });
-      logger.write(chalk.yellow(finalText));
-      break;
-    }
 
-    // Okuma-sadece tıkanma tespiti: bu round'da çağrılan TÜM araçlar salt inceleme miydi?
-    const allReadOnlyRound = effectiveToolCalls.every(tc => isReadOnlyToolCall(tc.name, tc.input));
-    readOnlyStreak = allReadOnlyRound ? readOnlyStreak + 1 : 0;
-    let readOnlyHalt = false;
 
     // Round budget awareness — job-wait round'larda round sabit kaldığı için
     // (round'u sayılmaz) burayı atla, yoksa "X tur kullanıldı" uyarısı her
@@ -1121,16 +1070,6 @@ async function runAgentOpenAI(
         await pushMessage({ role: 'user', content: '[SYSTEM WARNING] 50 tool rounds used. Is the task still incomplete? Work efficiently, avoid unnecessary repetition.' });
       }
     }
-    if (readOnlyStreak >= READ_ONLY_STREAK_THRESHOLD) {
-      readOnlyStreak = 0;
-      readOnlyNudges++;
-      if (readOnlyNudges > MAX_READ_ONLY_NUDGES) {
-        readOnlyHalt = true;
-      } else {
-        await pushMessage({ role: 'user', content: readOnlyStallWarning(READ_ONLY_STREAK_THRESHOLD) });
-        logger.write(chalk.yellow(`  ⚠ ${READ_ONLY_STREAK_THRESHOLD} round üst üste sadece okuma — modele aksiyona geçmesi hatırlatıldı.\n`));
-      }
-    }
 
     // Error recovery injection
     if (consecutiveToolFailures >= 3) {
@@ -1138,16 +1077,6 @@ async function runAgentOpenAI(
       consecutiveToolFailures = 0;
     }
 
-    if (readOnlyHalt) {
-      finalText = describeReadOnlyStall(READ_ONLY_STREAK_THRESHOLD * (MAX_READ_ONLY_NUDGES + 1));
-      updateActiveTask({ taskState: 'INTERRUPTED' });
-      const haltMsg: OAIMessage = { role: 'assistant', content: finalText };
-      await pushMessage(haltMsg);
-      logger.write('\n' + chalk.bold.cyan('DEHA:'));
-      logger.raw(chalk.red(finalText));
-      logger.raw('\n');
-      break;
-    }
   }
 
   if (messages.length === 0 || messages[messages.length - 1].role !== 'assistant') {
@@ -1645,8 +1574,6 @@ function isReadOnlyToolCall(name: string, input: Record<string, unknown>): boole
   return false;
 }
 
-const READ_ONLY_STREAK_THRESHOLD = 15;
-const MAX_READ_ONLY_NUDGES = 2;
 
 // wait_job/list_jobs talimat gereği 30-60 sn aralıklarla yoklanır (bkz.
 // BACKGROUND_JOBS_PROMPT) — saatlerce sürebilen bir eğitim/kopyalama işi
@@ -1657,14 +1584,6 @@ const MAX_READ_ONLY_NUDGES = 2;
 const MAX_JOB_WAIT_ROUNDS = 2000;
 function isPureJobWaitRound(toolCalls: Array<{ name: string }>): boolean {
   return toolCalls.length > 0 && toolCalls.every(tc => tc.name === 'wait_job' || tc.name === 'list_jobs');
-}
-
-function readOnlyStallWarning(streakRounds: number): string {
-  return `\n[DEHA UYARI — KEŞİF TIKANMASI] Son ${streakRounds} round'da SADECE okuma/listeleme türü araçlar çağrıldı (read_file/ls/grep/cat/brain view vb.) — hiç write_file, edit_file veya gerçek bir komut çalıştırma (python/npm/build/test) olmadı. Daha fazla keşif YAPMA. Planının bir sonraki somut adımını HEMEN uygula: ya bir dosya yaz/düzenle ya da somut bir komut çalıştır. Gerçekten engellendiysen keşfetmeyi bırak ve [STATUS: BLOCKED] yazıp engeli açıkla.`;
-}
-
-function describeReadOnlyStall(rounds: number): string {
-  return `[DEHA: Görev durduruldu — yaklaşık ${rounds} round boyunca sadece okuma/keşif yapıldı, hiç dosya yazılmadı veya komut çalıştırılmadı. Uyarılara rağmen aksiyona geçilmedi. Görev ve brain korunuyor; "devam et" ile veya daha somut bir talimatla sürdürebilirsiniz.]`;
 }
 
 function describeContextRecoveryFailure(task: string): string {
