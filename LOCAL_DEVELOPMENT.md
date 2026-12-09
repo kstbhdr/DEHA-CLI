@@ -13,6 +13,11 @@ erişimin reddi, çalışan isteğin kullanıcı gerekçesiyle durdurulması ve 
 kendi planıyla devam etmesini yerel model sunucusunda test eder. `isolation-smoke.cjs`
 paralel süreçlerin planlarını da ayırır. Hiçbiri ücretli model çağrısı yapmaz.
 
+`node scripts/build-redis-smoke.cjs`, canlı bağlantı tutan yerel bir Redis protokol
+sunucusuyla terminal `deha build` komutunun başarıda 0, hatada 1 ile çıktığını ve
+çıkmadan görev kaydını yazıp Redis bağlantısını kapattığını doğrular. İlk bağlantı
+henüz kurulurken gelen kaydetme/kapanış çağrıları aynı bağlantı sözünü bekler.
+
 xAI araç çağrıları ve `tool_choice` tekrar denemesi artık normal Chat ile aynı, sohbet başına
 kalıcı `x-grok-conv-id` kullanır. Yeni sohbet başka kimlik alır; resume kimliği korur.
 Gözetimsiz çalıştırma için mevcut otomatik onay/zaman aşımı davranışı değiştirilmedi.

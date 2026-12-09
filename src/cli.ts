@@ -17,7 +17,7 @@ import { doctor } from './commands/doctor';
 import { initCommand } from './commands/init';
 import { runSystemTest } from './commands/test-runner';
 import { loadConversationMessages, getConversationMeta } from './conversations/manager';
-import { conversationOwnedElsewhere } from './services/session-memory';
+import { conversationOwnedElsewhere, flushOnExit } from './services/session-memory';
 import { initializeInteractiveSession } from './services/interactive-session';
 import * as path from 'path';
 import { DEHA_VERSION_LABEL } from './version';
@@ -101,7 +101,9 @@ export class DehaCLI {
           if (!result.success) process.exitCode = 1;
         } catch (err: unknown) {
           logger.error('Pipeline hatası', err);
-          process.exit(1);
+          process.exitCode = 1;
+        } finally {
+          await flushOnExit();
         }
       });
 
