@@ -25,6 +25,31 @@ const keepAliveAgentHttp = new http.Agent({ keepAlive: true });
 const keepAliveAgentHttps = new https.Agent({ keepAlive: true });
 
 /**
+ * Uzun bir yerel beklemeden (wait_job, uzun run_shell) sonra havuzdaki boşta
+ * soketler çoğu zaman ölüdür: Colab gibi NAT arkasındaki ortamlarda bağlantı
+ * RST/EPIPE bile gelmeden sessizce düşer. İstek o sokete yazılır, cevap hiç
+ * gelmez ve REQUEST_TIMEOUT_MS (15 dk) dolana kadar CLI "takılı" görünür.
+ * Bu kadar süre boşta kalan soketleri istekten önce kapatıp yeni bağlantı aç.
+ */
+const STALE_SOCKET_IDLE_MS = 20_000;
+let lastApiActivity = Date.now();
+
+export function dropIdleSockets(): number {
+  let dropped = 0;
+  for (const agent of [keepAliveAgentHttp, keepAliveAgentHttps, http.globalAgent, https.globalAgent]) {
+    const free = (agent as http.Agent & { freeSockets?: Record<string, import('net').Socket[] | undefined> }).freeSockets ?? {};
+    for (const sockets of Object.values(free)) {
+      for (const socket of sockets ?? []) { socket.destroy(); dropped++; }
+    }
+  }
+  return dropped;
+}
+
+function refreshConnectionsIfIdle(): void {
+  if (Date.now() - lastApiActivity > STALE_SOCKET_IDLE_MS) dropIdleSockets();
+}
+
+/**
  * Long-running reasoning models genuinely need minutes, so we can't use a short
  * timeout — but `timeout: 0` (fully disabled) means a server that stalls
  * mid-request (connection stays ESTABLISHED, no bytes, no error) hangs the CLI
@@ -44,7 +69,7 @@ const REQUEST_TIMEOUT_MS = 15 * 60 * 1000;
  * https://docs.x.ai/developers/advanced-api-usage/prompt-caching/maximizing-cache-hits
  */
 
-async function postWithRetry(url: string, data: any, config: any, retries = 2): Promise<any> {
+export async function postWithRetry(url: string, data: any, config: any, retries = 2): Promise<any> {
   const mergedConfig = {
     ...config,
     httpAgent: keepAliveAgentHttp,
@@ -52,9 +77,16 @@ async function postWithRetry(url: string, data: any, config: any, retries = 2): 
   };
 
   for (let attempt = 0; attempt <= retries; attempt++) {
+    refreshConnectionsIfIdle();
+    lastApiActivity = Date.now();
     try {
-      return await axios.post(url, data, mergedConfig);
+      const response = await axios.post(url, data, mergedConfig);
+      lastApiActivity = Date.now();
+      // Akışlı yanıtta soket stream bitene kadar meşgul; bitince aktiviteyi tazele.
+      response?.data?.on?.('end', () => { lastApiActivity = Date.now(); });
+      return response;
     } catch (err: any) {
+      lastApiActivity = Date.now();
       const msg = err.message || '';
       // EPIPE ("write EPIPE") happens when a request is issued on a
       // keep-alive socket the *server* already closed while it sat idle in

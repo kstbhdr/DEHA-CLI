@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
+import chalk from 'chalk';
+import { logger } from '../services/logger';
 import { spawn } from 'child_process';
 import { getWorkDir, getActiveTask, getSessionId } from '../services/session-memory';
 import { BackgroundJob, readJobState, writeJobState, isJobRunning, atomicWriteJson } from './job-state';
@@ -152,9 +154,20 @@ export async function waitBackgroundJob(input: { job_id: string; wait_seconds?: 
   let job = checkedJob(dir);
   let matched: string | null = null;
   let lastScan = 0;
+  // Uzun beklemede ekran donmuş görünmesin: başta ve 5 dakikada bir durum satırı.
+  const longWait = until - started > 120_000 && isJobRunning(job);
+  const minutes = (ms: number) => `${Math.round(ms / 60_000)} dk`;
+  let lastBeat = started;
+  if (longWait) {
+    logger.write(chalk.dim(`  ⏳ ${job.id.slice(0, 12)} bekleniyor (en fazla ${minutes(until - started)}${pattern ? `, desen: ${input.until_pattern}` : ''}) — model token harcamıyor; ESC beklemeyi keser, iş sürer\n`));
+  }
   while (isJobRunning(job) && Date.now() < until) {
     await delay(Math.min(250, Math.max(1, until - Date.now())), signal);
     job = checkedJob(dir);
+    if (longWait && Date.now() - lastBeat >= 300_000) {
+      lastBeat = Date.now();
+      logger.write(chalk.dim(`  ⏳ ${job.id.slice(0, 12)} hâlâ çalışıyor — ${minutes(lastBeat - started)} / ${minutes(until - started)}\n`));
+    }
     if (pattern && Date.now() - lastScan >= 2000) {
       lastScan = Date.now();
       if ((matched = newOutputMatches(dir, pattern))) break;
