@@ -7,7 +7,7 @@ DEHA, uzun komutları bir kez başlatıp bir görev kimliğiyle izleyebilir. Mod
 | Araç | İşlev |
 |---|---|
 | `start_job({command, cwd?, timeout?, wait_for_completion?})` | Komutu başlatır ve `job_id` döndürür. Zaman aşımı varsayılan 3600, en fazla 86400 saniyedir. |
-| `wait_job({job_id, wait_seconds?})` | Varsayılan 30, en fazla 60 saniye yerelde bekler; durum, çıkış kodu ve yalnızca yeni çıktıyı döndürür. `0` anlık kontrol yapar. |
+| `wait_job({job_id, wait_seconds?, until_pattern?})` | Varsayılan 30, en fazla 1800 saniye (`DEHA_WAIT_JOB_MAX_SECONDS`) yerelde bekler; iş bitince ya da yeni bir çıktı satırı `until_pattern` (büyük/küçük harf duyarsız regex) ile eşleşince erken döner. Durum, çıkış kodu, yalnızca yeni çıktı ve varsa `matched_line` döndürür. `0` anlık kontrol yapar. |
 | `list_jobs({})` | Aktif projenin çalışan ve bitmiş işlerini listeler. |
 | `cancel_job({job_id})` | İşi ve alt süreç ağacını durdurur. |
 
@@ -16,6 +16,16 @@ Bekleme sırasında model API'sine periyodik istek gönderilmez. Süreç durumu 
 Görevin bitmesi için gereken işler çalışıyorken modelin `COMPLETE` diyerek turu bitirmesi kabul edilmez. Üç hatırlatmadan sonra da beklemiyorsa görev tamamlandı sayılmadan `INTERRUPTED` olarak bırakılır. `wait_for_completion=false`, yalnızca kullanıcının açıkça çalışır bırakılmasını istediği sunucu gibi servisler içindir.
 
 Çıkış kodu `0` tek başına kopyalanan modelin eksiksiz olduğunu kanıtlamaz; shard manifesti, dosya sayısı ve beklenen boyutlar ayrıca doğrulanmalıdır. Önceden başka şekilde başlatılmış bir kopyalamayı tekrar başlatmak yerine, bilinen PID/tamamlanma işaretini bekleyen bir izleyici komut takip edilen iş olarak başlatılabilir. İzleyicinin başarılı bitmesi asıl kopyalamanın çıkış kodu yerine geçmez.
+
+## Uzun izleme ve token bütçesi
+
+Her `wait_job` dönüşü bir model turudur ve tüm bağlam yeniden gönderilir. Eskiden bekleme en fazla 60 saniye olduğu için 2 saatlik bir eğitimi izlemek 120+ tur (ve her turda yeniden düşünme) demekti. Artık:
+
+- Model, döngüyü kendi içinde yapan küçük bir izleme script'i yazar (logu/remote GPU durumunu 30-60 sn'de bir kendisi kontrol eder, sadece önemli satırları basar, iş bitince çıkar) ve bunu `start_job` ile bir kez başlatır.
+- Ardından `wait_job({wait_seconds: 600-1800, until_pattern: "epoch|score|Error|Traceback|done"})` ile bekler. Önemli bir satır gelince ya da iş bitince uyanır; arada token harcanmaz.
+- `run_shell` içinde `sleep 60; tail log` gibi bekle-kontrol et komutları (20 sn ve üzeri `sleep` / `Start-Sleep` / `timeout /t`) görülünce sonuca bu yolu hatırlatan bir `[TOKEN BUDGET]` notu eklenir.
+
+Bekleme ESC ile kesilebilir; iş çalışmaya devam eder.
 
 ## Kullanıcı komutları
 

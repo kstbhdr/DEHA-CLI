@@ -129,9 +129,10 @@ export const DEHA_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'wait_job',
-    description: 'Wait locally for an existing job to finish; returns status, exit code and only NEW stdout/stderr. Default 30s, max 60s. Use wait_seconds=0 for an immediate read. Aborting the wait leaves the job running.',
+    description: 'Wait locally (no token cost) for an existing job; returns status, exit code and only NEW stdout/stderr. Returns early when the job exits or a new output line matches until_pattern. Default 30s, max 1800s (DEHA_WAIT_JOB_MAX_SECONDS). For long training/monitoring use 600-1800 with until_pattern instead of many short waits. wait_seconds=0 reads immediately. Aborting the wait leaves the job running.',
     input_schema: { type: 'object', properties: {
-      job_id: { type: 'string' }, wait_seconds: { type: 'number', minimum: 0, maximum: 60 },
+      job_id: { type: 'string' }, wait_seconds: { type: 'number', minimum: 0 },
+      until_pattern: { type: 'string', description: 'Case-insensitive regex; return as soon as a NEW output line matches (e.g. "epoch|score|Error|Traceback|DONE").' },
     }, required: ['job_id'] },
   },
   {
@@ -516,6 +517,24 @@ export function executeTool(name: string, input: Record<string, unknown>): strin
   }
 }
 
+/**
+ * `sleep 60; tail log` gibi kabuk içi bekle-kontrol et döngüleri her turda tüm
+ * bağlamı modele yeniden gönderir. Uzun sleep görülünce modele doğru yolu hatırlat.
+ */
+export function pollingSleepSeconds(command: unknown): number {
+  if (typeof command !== 'string') return 0;
+  let max = 0;
+  const re = /(?:\bsleep|Start-Sleep(?:\s+-(?:s|Seconds))?|\btimeout\s+\/t)\s+(\d+(?:\.\d+)?)/gi;
+  for (const m of command.matchAll(re)) max = Math.max(max, Number(m[1]));
+  return max;
+}
+function withPollingHint(command: unknown, result: string): string {
+  if (pollingSleepSeconds(command) < 20 || !backgroundJobsEnabled()) return result;
+  return result + '\n\n[TOKEN BUDGET] Bu komut kabukta bekleyip kontrol ediyor. Her tekrar tüm bağlamı modele yeniden gönderir. ' +
+    'Bunun yerine döngüyü kendi içinde yapan bir izleme script\'ini start_job ile BİR KEZ başlat, sonra ' +
+    'wait_job({wait_seconds: 600-1800, until_pattern: "epoch|score|Error|Traceback|done"}) ile bekle.';
+}
+
 // Async toollar
 export async function executeToolAsync(
   name: string,
@@ -550,7 +569,7 @@ export async function executeToolAsync(
         await ensureSafeFileAccess((input as any).path, 'delete_lines');
         return deleteLines(input as any);
       case 'run_shell':
-        return await toolRunShell(input as ToolInput, abortSignal);
+        return withPollingHint(input.command, await toolRunShell(input as ToolInput, abortSignal));
       case 'run_terminal':
         return await toolRunTerminal(input as Parameters<typeof toolRunTerminal>[0], abortSignal);
       case 'run_python':

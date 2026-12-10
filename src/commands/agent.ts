@@ -1838,7 +1838,7 @@ function looksLikeFinalAnswer(text: string): boolean {
 // ─── Tool yürütücü (ortak) ───────────────────────────────────────────────────
 function pendingJobReminder(ids: string[]): string {
   return '[JOB STILL RUNNING] Required jobs are not verified complete: ' + ids.join(', ') +
-    '. Call wait_job with wait_seconds=30 or 60 for each job. Do not claim completion or restart the command. If a supervisor was lost, investigate the original process before retrying.';
+    '. Call wait_job for each job with a long wait_seconds (300-1800) and an until_pattern for milestones; do not poll with short waits or shell sleep. Do not claim completion or restart the command. If a supervisor was lost, investigate the original process before retrying.';
 }
 
 async function runTool(
