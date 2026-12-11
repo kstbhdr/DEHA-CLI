@@ -129,10 +129,10 @@ export const DEHA_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'wait_job',
-    description: 'Wait locally (no token cost) for an existing job; returns status, exit code and only NEW stdout/stderr. Returns early when the job exits or a new output line matches until_pattern. Default 30s, max 1800s (DEHA_WAIT_JOB_MAX_SECONDS). For long training/monitoring use 600-1800 with until_pattern instead of many short waits. wait_seconds=0 reads immediately. Aborting the wait leaves the job running.',
+    description: 'Wait locally until the job exits or a new line matches until_pattern. Positive wait_seconds values stay local across silent intervals. Zero reads a snapshot. Aborting leaves the job running.',
     input_schema: { type: 'object', properties: {
       job_id: { type: 'string' }, wait_seconds: { type: 'number', minimum: 0 },
-      until_pattern: { type: 'string', description: 'Case-insensitive regex; return as soon as a NEW output line matches (e.g. "epoch|score|Error|Traceback|DONE").' },
+      until_pattern: { type: 'string', description: 'Case-insensitive regex; return as soon as a NEW output line matches (e.g. "^DEHA_EVENT: ").' },
     }, required: ['job_id'] },
   },
   {
@@ -532,7 +532,7 @@ function withPollingHint(command: unknown, result: string): string {
   if (pollingSleepSeconds(command) < 20 || !backgroundJobsEnabled()) return result;
   return result + '\n\n[TOKEN BUDGET] Bu komut kabukta bekleyip kontrol ediyor. Her tekrar tüm bağlamı modele yeniden gönderir. ' +
     'Bunun yerine döngüyü kendi içinde yapan bir izleme script\'ini start_job ile BİR KEZ başlat, sonra ' +
-    'wait_job({wait_seconds: 600-1800, until_pattern: "epoch|score|Error|Traceback|done"}) ile bekle.';
+    'wait_job({job_id, until_pattern: "^DEHA_EVENT: "}) ile bekle.';
 }
 
 // Async toollar
@@ -551,7 +551,7 @@ export async function executeToolAsync(
         await ensureSafeShellCommand(input.command as string);
         return await startBackgroundJob(input as Parameters<typeof startBackgroundJob>[0], abortSignal);
       case 'wait_job':
-        return await waitBackgroundJob(input as Parameters<typeof waitBackgroundJob>[0], abortSignal);
+        return await waitBackgroundJob(input as Parameters<typeof waitBackgroundJob>[0], abortSignal, true);
       case 'list_jobs':
         return JSON.stringify(listBackgroundJobs());
       case 'cancel_job':

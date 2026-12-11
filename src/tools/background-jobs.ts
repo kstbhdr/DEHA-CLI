@@ -10,12 +10,10 @@ import { BackgroundJob, readJobState, writeJobState, isJobRunning, atomicWriteJs
 export const BACKGROUND_JOB_NAMES = new Set(['start_job', 'wait_job', 'list_jobs', 'cancel_job']);
 export const BACKGROUND_JOBS_PROMPT = `
 [LONG-RUNNING COMMANDS]
-For model downloads/copies, training, builds or tests that may take a long time, use start_job ONCE, then wait_job with the returned job_id. wait_job waits locally (up to ${maxWaitSeconds()} seconds per call) and returns only new output plus process status. The local wait costs NO model tokens; every extra wait_job round re-sends the whole context and DOES cost tokens. Never poll with "sleep N; tail log" in run_shell or with repeated short waits.
-[MONITORING LONG WORK — TOKEN BUDGET]
-To watch training, a remote GPU (Colab/Kaggle/ssh) or any log for minutes/hours: write ONE small monitor script that loops by itself (polls the log/status every 30-60s inside the script), prints only milestones (epoch done, score, ERROR/Traceback, finished) and EXITS when the work finishes or fails. Start it once with start_job, then call wait_job with a LONG wait_seconds (e.g. 600-1800) and until_pattern for the milestones you care about (e.g. "epoch|score|Error|Traceback|DONE"). wait_job returns early on a match or when the job exits, so you wake up only when something happened. Between wakeups do not re-read logs, re-think or re-plan; just wait again.
+Start long jobs once with start_job, then use wait_job. Positive waits stay local until the job exits or until_pattern matches new output. For monitoring, emit a dedicated milestone line (for example DEHA_EVENT: milestone) and use the anchored pattern "^DEHA_EVENT: ". Avoid matching raw progress lines or polling with shell commands.
 Keep the command inside start_job in the foreground: do not add nohup, a trailing &, or an inner daemon launcher. The supervisor already backgrounds it and needs the real command's exit code.
 Use list_jobs after restart to recover existing jobs. Do not restart a running copy. If a job was already started outside DEHA, run a tracked watcher for its known PID/completion marker rather than re-running the original command. A watcher exiting successfully alone does not prove the original copy succeeded.
-Do independent work while a job runs. When you need its result, wait with long intervals (wait_seconds 300-1800, plus until_pattern). Never claim completion until required jobs exited with code 0 AND relevant results (e.g. model shard manifest and sizes) were verified. wait_for_completion=false is ONLY for a service the user explicitly wants left running. cancel_job stops a job's process tree. Interrupting a wait leaves the job running; cancelling is explicit.
+Do independent work while a job runs. When you need its result, wait until completion or a specific milestone. Never claim completion until required jobs exited with code 0 AND relevant results (e.g. model shard manifest and sizes) were verified. wait_for_completion=false is ONLY for a service the user explicitly wants left running. cancel_job stops a job's process tree. Interrupting a wait leaves the job running; cancelling is explicit.
 Reuse facts already in context; batch independent inspections. Do not repeatedly re-read unchanged directory listings, documents or logs. Re-check when evidence may have changed or verification requires it.`;
 
 /** wait_job tek çağrıda en fazla bu kadar bekler (her ek çağrı = tüm bağlamla bir model turu). */
@@ -100,7 +98,7 @@ export async function startBackgroundJob(input: {
   // Short readiness handshake, without consuming any process output.
   const deadline = Date.now() + 1000;
   while (Date.now() < deadline && readJobState(dir).status === 'starting') await delay(25);
-  return JSON.stringify({ ...checkedJob(dir), job_id: id, next: `wait_job({"job_id":"${id}","wait_seconds":600,"until_pattern":"epoch|score|Error|Traceback|done"}) — kısa işlerde daha kısa bekle` });
+  return JSON.stringify({ ...checkedJob(dir), job_id: id, next: `wait_job({"job_id":"${id}"}) — kısa işlerde daha kısa bekle` });
 }
 
 function newOutput(dir: string): { stdout: string; stderr: string; truncated: boolean } {
@@ -144,13 +142,15 @@ function newOutputMatches(dir: string, pattern: RegExp): string | null {
   return null;
 }
 
-export async function waitBackgroundJob(input: { job_id: string; wait_seconds?: number; until_pattern?: string }, signal?: AbortSignal): Promise<string> {
+export async function waitBackgroundJob(input: { job_id: string; wait_seconds?: number; until_pattern?: string }, signal?: AbortSignal, untilEvent = false): Promise<string> {
   const dir = jobDir(input.job_id);
   let pattern: RegExp | null = null;
   if (input.until_pattern) {
     try { pattern = new RegExp(input.until_pattern, 'i'); } catch { throw new Error('Geçersiz until_pattern: ' + input.until_pattern); }
   }
-  const started = Date.now(); const until = started + seconds(input.wait_seconds, 30, maxWaitSeconds()) * 1000;
+  const started = Date.now();
+  const waitSeconds = seconds(input.wait_seconds, 30, maxWaitSeconds());
+  const until = untilEvent && waitSeconds > 0 ? Infinity : started + waitSeconds * 1000;
   let job = checkedJob(dir);
   let matched: string | null = null;
   let lastScan = 0;
@@ -159,14 +159,14 @@ export async function waitBackgroundJob(input: { job_id: string; wait_seconds?: 
   const minutes = (ms: number) => `${Math.round(ms / 60_000)} dk`;
   let lastBeat = started;
   if (longWait) {
-    logger.write(chalk.dim(`  ⏳ ${job.id.slice(0, 12)} bekleniyor (en fazla ${minutes(until - started)}${pattern ? `, desen: ${input.until_pattern}` : ''}) — model token harcamıyor; ESC beklemeyi keser, iş sürer\n`));
+    logger.write(chalk.dim(`  ⏳ ${job.id.slice(0, 12)} bekleniyor (${Number.isFinite(until) ? "en fazla " + minutes(until - started) : "olay veya bitis bekleniyor"}${pattern ? `, desen: ${input.until_pattern}` : ''}) — model token harcamıyor; ESC beklemeyi keser, iş sürer\n`));
   }
   while (isJobRunning(job) && Date.now() < until) {
     await delay(Math.min(250, Math.max(1, until - Date.now())), signal);
     job = checkedJob(dir);
     if (longWait && Date.now() - lastBeat >= 300_000) {
       lastBeat = Date.now();
-      logger.write(chalk.dim(`  ⏳ ${job.id.slice(0, 12)} hâlâ çalışıyor — ${minutes(lastBeat - started)} / ${minutes(until - started)}\n`));
+      logger.write(chalk.dim(`  ⏳ ${job.id.slice(0, 12)} hâlâ çalışıyor — ${minutes(lastBeat - started)}\n`));
     }
     if (pattern && Date.now() - lastScan >= 2000) {
       lastScan = Date.now();
@@ -180,8 +180,8 @@ export async function waitBackgroundJob(input: { job_id: string; wait_seconds?: 
     ...output, output_truncated: job.outputTruncated, no_new_output: !output.stdout && !output.stderr,
     ...(matched ? { matched_line: matched } : {}),
     next: isJobRunning(job)
-      ? (matched ? 'Desen eşleşti; çıktıyı değerlendir, sonra wait_job ile uzun (300-1800 sn) ve until_pattern ile beklemeye devam et.'
-        : 'İş sürüyor, önemli bir şey olmadı. Logu tekrar okumadan/yeniden planlamadan wait_job ile uzun (300-1800 sn) ve until_pattern ile bekle.')
+      ? (matched ? 'Desen eşleşti; çıktıyı değerlendir, sonra wait_job ile bir sonraki olayi bekle.'
+        : 'İş sürüyor, önemli bir şey olmadı. Logu tekrar okumadan/yeniden planlamadan wait_job ile bekle.')
       : 'İş sona erdi. Sonucu değerlendir ve gerekiyorsa üretilen dosyaları doğrula.' });
 }
 

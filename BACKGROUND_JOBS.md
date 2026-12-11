@@ -7,7 +7,7 @@ DEHA, uzun komutları bir kez başlatıp bir görev kimliğiyle izleyebilir. Mod
 | Araç | İşlev |
 |---|---|
 | `start_job({command, cwd?, timeout?, wait_for_completion?})` | Komutu başlatır ve `job_id` döndürür. Zaman aşımı varsayılan 3600, en fazla 86400 saniyedir. |
-| `wait_job({job_id, wait_seconds?, until_pattern?})` | Varsayılan 30, en fazla 1800 saniye (`DEHA_WAIT_JOB_MAX_SECONDS`) yerelde bekler; iş bitince ya da yeni bir çıktı satırı `until_pattern` (büyük/küçük harf duyarsız regex) ile eşleşince erken döner. Durum, çıkış kodu, yalnızca yeni çıktı ve varsa `matched_line` döndürür. `0` anlık kontrol yapar. |
+| `wait_job({job_id, wait_seconds?, until_pattern?})` | Pozitif bekleme, is bitene veya yeni bir satir `until_pattern` ile eslesene kadar yerelde surer. `0` anlik durum okur. ESC beklemeyi keser, is surer. |
 | `list_jobs({})` | Aktif projenin çalışan ve bitmiş işlerini listeler. |
 | `cancel_job({job_id})` | İşi ve alt süreç ağacını durdurur. |
 
@@ -22,7 +22,7 @@ Görevin bitmesi için gereken işler çalışıyorken modelin `COMPLETE` diyere
 Her `wait_job` dönüşü bir model turudur ve tüm bağlam yeniden gönderilir. Eskiden bekleme en fazla 60 saniye olduğu için 2 saatlik bir eğitimi izlemek 120+ tur (ve her turda yeniden düşünme) demekti. Artık:
 
 - Model, döngüyü kendi içinde yapan küçük bir izleme script'i yazar (logu/remote GPU durumunu 30-60 sn'de bir kendisi kontrol eder, sadece önemli satırları basar, iş bitince çıkar) ve bunu `start_job` ile bir kez başlatır.
-- Ardından `wait_job({wait_seconds: 600-1800, until_pattern: "epoch|score|Error|Traceback|done"})` ile bekler. Önemli bir satır gelince ya da iş bitince uyanır; arada token harcanmaz.
+- Monitor yalnizca anlamli olaylar icin `DEHA_EVENT: ...` satiri yazsin. `wait_job({job_id, until_pattern: "^DEHA_EVENT: "})` ile bekle.
 - `run_shell` içinde `sleep 60; tail log` gibi bekle-kontrol et komutları (20 sn ve üzeri `sleep` / `Start-Sleep` / `timeout /t`) görülünce sonuca bu yolu hatırlatan bir `[TOKEN BUDGET]` notu eklenir.
 
 Bekleme ESC ile kesilebilir; iş çalışmaya devam eder.

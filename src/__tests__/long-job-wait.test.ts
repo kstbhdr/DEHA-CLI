@@ -27,6 +27,21 @@ function seed(): { job: BackgroundJob; dir: string } {
 }
 
 describe('Uzun job beklemesi (token tasarrufu)', () => {
+  it('keeps the agent wait local past a quiet interval until the job exits', async () => {
+    const { job, dir } = seed();
+    const complete = setTimeout(() => {
+      writeJobState(dir, { ...job, status: 'completed', exitCode: 0 });
+    }, 1300);
+    try {
+      const result = JSON.parse(await waitBackgroundJob(
+        { job_id: job.id, wait_seconds: 1 }, AbortSignal.timeout(4000), true,
+      ));
+      expect(result.status).toBe('completed');
+      expect(result.waited_seconds).toBeGreaterThan(1);
+    } finally {
+      clearTimeout(complete);
+    }
+  });
   it('varsayılan üst sınır 60 sn değil 1800 sn; env ile ayarlanır', () => {
     expect(maxWaitSeconds()).toBe(1800);
     vi.stubEnv('DEHA_WAIT_JOB_MAX_SECONDS', '7200'); expect(maxWaitSeconds()).toBe(7200);
