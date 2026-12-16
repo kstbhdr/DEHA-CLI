@@ -47,6 +47,7 @@ export type OnMessage = (msg: Message) => void | Promise<void>;
 
 export interface AgentStage {
   allowedTools?: string[];
+  maxToolResultChars?: number;
   beforeTool?: (name: string, input: Record<string, unknown>) => string | undefined;
   tools?: { definition: (typeof DEHA_TOOLS)[number]; execute: (input: Record<string, unknown>) => string | Promise<string> }[];
   onToolResult?: (name: string, input: Record<string, unknown>, result: string) => void | Promise<void>;
@@ -85,7 +86,7 @@ export async function runAgent(
   // WorkDir'i system prompt'a enjekte et
   let enrichedConfig = injectWorkDir(config, customSystemPrompt);
   if (getActiveTask()?.implementation) enrichedConfig.systemPrompt += '\n[LEGACY NOTICE] Automatic discovery/inspection quotas have been removed. Any old discovery-limit or forced-implementation notices in restored history no longer apply. Continue the user task with the reads, checks and edits it needs.';
-  if (backgroundJobsEnabled()) {
+  if (allTools.some(tool => tool.name === 'wait_job')) {
     enrichedConfig.systemPrompt += BACKGROUND_JOBS_PROMPT;
     const activeId = getActiveTask()?.id;
     const existing = listBackgroundJobs().filter(j => j.taskId === activeId).slice(0, 8)
@@ -125,7 +126,7 @@ function logAssemblerStats(stats: BuildStats): void {
 const MAX_TOOL_ROUNDS = 200;
 const MAX_AUTO_CONTINUE_ROUNDS = 6;
 const MAX_POST_TOOL_COMPLETION_ROUNDS = 8;
-const MAX_TOOL_RESULT_CHARS = 32_000;
+const MAX_TOOL_RESULT_CHARS = 12_000;
 const MAX_INLINE_RETRY_ROUNDS = 2;
 const MAX_CONTEXT_RECOVERY_ATTEMPTS = 3;
 const TURN_KEEP_RECENT_MESSAGES = 8;
@@ -481,6 +482,7 @@ async function runAgentClaude(
   const maxRounds = config.maxToolRounds || MAX_TOOL_ROUNDS;
   const aggressiveAutoContinue = wantsUninterruptedExecution(userMessage);
   let round = 0;
+  const runTurnTool = createTurnToolRunner();
   let finalText = '';
   let autoContinueRounds = 0;
   let forceToolUse = false;
@@ -671,9 +673,9 @@ async function runAgentClaude(
       const available = !stage?.allowedTools || stage.allowedTools.includes(tc.name) || stage.tools?.some(t => t.definition.name === tc.name);
       const denied = !available ? `HATA: Tool ${tc.name} is not enabled for this role. Use its available coding tools.` : stage?.beforeTool?.(tc.name, tc.input);
       const local = stage?.tools?.find(t => t.definition.name === tc.name);
-      const result = denied ?? await (local ? local.execute(tc.input) : runTool(tc.name, tc.input, config, abortSignal));
+      const result = denied ?? await (local ? local.execute(tc.input) : runTurnTool(tc.name, tc.input, config, abortSignal));
       if (!denied) await stage?.onToolResult?.(tc.name, tc.input, result);
-      const compactedResult = compactToolResultForModel(tc.name, result);
+      const compactedResult = compactToolResultForModel(tc.name, result, stage?.maxToolResultChars);
       const previewText = compactedResult.trim();
       const preview = previewText.length === 0
         ? chalk.red('(boş sonuç — timeout veya bağlantı hatası olabilir)')
@@ -765,6 +767,7 @@ async function runAgentOpenAI(
   const maxRounds = config.maxToolRounds || MAX_TOOL_ROUNDS;
   const aggressiveAutoContinue = wantsUninterruptedExecution(userMessage);
   let round = 0;
+  const runTurnTool = createTurnToolRunner();
   let finalText = '';
   let autoContinueRounds = 0;
   let forceToolUse = false;
@@ -1009,9 +1012,9 @@ async function runAgentOpenAI(
       const available = !stage?.allowedTools || stage.allowedTools.includes(tc.name) || stage.tools?.some(t => t.definition.name === tc.name);
       const denied = !available ? `HATA: Tool ${tc.name} is not enabled for this role. Use its available coding tools.` : stage?.beforeTool?.(tc.name, tc.input);
       const local = stage?.tools?.find(t => t.definition.name === tc.name);
-      const result = denied ?? await (local ? local.execute(tc.input) : runTool(tc.name, tc.input, config, abortSignal));
+      const result = denied ?? await (local ? local.execute(tc.input) : runTurnTool(tc.name, tc.input, config, abortSignal));
       if (!denied) await stage?.onToolResult?.(tc.name, tc.input, result);
-      const compactedResult = compactToolResultForModel(tc.name, result);
+      const compactedResult = compactToolResultForModel(tc.name, result, stage?.maxToolResultChars);
       const previewText = compactedResult.trim();
       const preview = previewText.length === 0
         ? chalk.red('(boş sonuç — timeout veya bağlantı hatası olabilir)')
@@ -1091,8 +1094,8 @@ function toHistoryMessage(m: OAIMessage): Message {
   };
 }
 
-function compactToolResultForModel(toolName: string, result: string): string {
-  const maxChars = readPositiveInt(process.env.DEHA_MAX_TOOL_RESULT_CHARS, MAX_TOOL_RESULT_CHARS);
+function compactToolResultForModel(toolName: string, result: string, stageLimit = Infinity): string {
+  const maxChars = Math.min(stageLimit, readPositiveInt(process.env.DEHA_MAX_TOOL_RESULT_CHARS, MAX_TOOL_RESULT_CHARS));
   if (!result || result.length <= maxChars) return result;
 
   const headChars = Math.floor(maxChars * 0.7);
@@ -1807,6 +1810,30 @@ function looksLikeFinalAnswer(text: string): boolean {
 function pendingJobReminder(ids: string[]): string {
   return '[JOB STILL RUNNING] Required jobs are not verified complete: ' + ids.join(', ') +
     '. Call wait_job for each job until completion or with a precise until_pattern for milestones; do not poll with short waits or shell sleep. Do not claim completion or restart the command. If a supervisor was lost, investigate the original process before retrying.';
+}
+
+function createTurnToolRunner(): typeof runTool {
+  const observations = new Set<string>();
+  return async (name, input, config, signal) => {
+    const command = typeof input.command === 'string' ? input.command.trim() : '';
+    const logRead = ['run_shell', 'run_terminal'].includes(name) &&
+      /^(?:tail\s+[^;&|<>\r\n]+\.log|nvidia-smi)$/i.test(command) &&
+      !/[$`]/.test(command);
+    if (logRead && backgroundJobsEnabled()) {
+      const key = JSON.stringify([input.cwd ?? getWorkDir(), command]);
+      const taskId = getActiveTask()?.id;
+      if (taskId && observations.has(key)) {
+        const running = listBackgroundJobs().filter(job =>
+          job.taskId === taskId && (job.status === 'running' || job.status === 'starting'));
+        if (running.length === 1) {
+          logger.write('  Repeated monitor check: waiting locally for the tracked job.');
+          return runTool('wait_job', { job_id: running[0].id, until_pattern: '^DEHA_EVENT: ' }, config, signal);
+        }
+      }
+      observations.add(key);
+    }
+    return runTool(name, input, config, signal);
+  };
 }
 
 async function runTool(

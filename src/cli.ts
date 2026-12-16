@@ -2,6 +2,9 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import { getConfig, Provider, DehaConfig } from './config';
 import { interactive } from './commands/interactive';
+import { randomUUID } from 'crypto';
+import { runAgent } from './commands/agent';
+import { getUsageSnapshot, getUsageSince } from './services/usage-tracker';
 import { chat } from './commands/chat';
 import { setup } from './commands/setup';
 import { runPipeline } from './pipeline/orchestrator';
@@ -17,7 +20,7 @@ import { doctor } from './commands/doctor';
 import { initCommand } from './commands/init';
 import { runSystemTest } from './commands/test-runner';
 import { loadConversationMessages, getConversationMeta } from './conversations/manager';
-import { conversationOwnedElsewhere, flushOnExit } from './services/session-memory';
+import { conversationOwnedElsewhere, flushOnExit, startFreshSession } from './services/session-memory';
 import { initializeInteractiveSession } from './services/interactive-session';
 import * as path from 'path';
 import { DEHA_VERSION_LABEL } from './version';
@@ -54,6 +57,29 @@ export class DehaCLI {
         } catch (err: unknown) {
           logger.error('Hata', err);
           process.exit(1);
+        }
+      });
+
+    this.program
+      .command('benchmark <question>')
+      .description('Run one isolated benchmark question with a small tool budget')
+      .action(async (question: string) => {
+        process.env.DEHA_SESSION_SCOPE = 'benchmark-' + randomUUID();
+        startFreshSession();
+        const usageStart = getUsageSnapshot();
+        try {
+          const result = await runAgent(question, { ...this.buildConfig(), maxToolRounds: 10 }, [],
+            undefined,
+            'Answer the benchmark question using local evidence. Search narrowly with grep, then read only relevant lines. Use Python for bounded analysis. Give the answer as soon as you have enough evidence.',
+            undefined, {
+              stage: {
+                allowedTools: ['read_file', 'grep', 'search_in_files', 'run_python'],
+                maxToolResultChars: 12_000,
+              },
+            });
+          console.log(JSON.stringify({ answer: result.response, usage: getUsageSince(usageStart) }));
+        } finally {
+          await flushOnExit();
         }
       });
 
