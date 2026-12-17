@@ -57,9 +57,9 @@ export async function chat(
   let enrichedPrompt = prompt;
   let searchSystemAddendum = '';
   try {
-    const intent = process.env.DEHA_AUTO_WEB_SEARCH === '1' || /\b(?:webde ara|internette ara|search the web|look it up)\b/i.test(prompt)
-      ? await detectIntent(prompt, config)
-      : { search: false, keywords: '' };
+    const intent = process.env.DEHA_AUTO_WEB_SEARCH === '0'
+      ? { search: false, keywords: '' }
+      : await detectIntent(prompt, config);
     if (intent.search && intent.keywords) {
       process.stdout.write(chalk.dim(`\n  🌍 Searching: "${intent.keywords}"... `));
       enrichedPrompt = await enrichWithSearch(prompt, intent.keywords);
