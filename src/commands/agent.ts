@@ -126,7 +126,7 @@ function logAssemblerStats(stats: BuildStats): void {
 const MAX_TOOL_ROUNDS = 200;
 const MAX_AUTO_CONTINUE_ROUNDS = 6;
 const MAX_POST_TOOL_COMPLETION_ROUNDS = 8;
-const MAX_TOOL_RESULT_CHARS = 12_000;
+const DEFAULT_TOOL_OUTPUT_TOKENS = 10_000;
 const MAX_INLINE_RETRY_ROUNDS = 2;
 const MAX_CONTEXT_RECOVERY_ATTEMPTS = 3;
 const TURN_KEEP_RECENT_MESSAGES = 8;
@@ -1095,20 +1095,18 @@ function toHistoryMessage(m: OAIMessage): Message {
 }
 
 function compactToolResultForModel(toolName: string, result: string, stageLimit = Infinity): string {
-  const maxChars = Math.min(stageLimit, readPositiveInt(process.env.DEHA_MAX_TOOL_RESULT_CHARS, MAX_TOOL_RESULT_CHARS));
-  if (!result || result.length <= maxChars) return result;
+  const tokenLimit = readPositiveInt(process.env.DEHA_TOOL_OUTPUT_TOKEN_LIMIT, DEFAULT_TOOL_OUTPUT_TOKENS);
+  const byteLimit = Math.min(stageLimit, readPositiveInt(process.env.DEHA_MAX_TOOL_RESULT_CHARS, tokenLimit * 4));
+  const bytes = Buffer.from(result, 'utf8');
+  if (bytes.length <= byteLimit) return result;
 
-  const headChars = Math.floor(maxChars * 0.7);
-  const tailChars = Math.max(0, maxChars - headChars - 260);
-  const omitted = result.length - headChars - tailChars;
-
-  return [
-    safeSlice(result, 0, headChars),
-    '',
-    `[DEHA TOOL OUTPUT TRUNCATED: ${toolName} sonucu ${result.length} karakterdi; ${omitted} karakter modele gönderilmedi. Daha spesifik path/pattern ile tekrar çağır.]`,
-    '',
-    tailChars > 0 ? safeSlice(result, -tailChars) : '',
-  ].join('\n');
+  const marker = '\n[DEHA TOOL OUTPUT TRUNCATED: ' + toolName + '; request a narrower range for omitted output.]\n';
+  const remaining = byteLimit - Buffer.byteLength(marker);
+  if (remaining <= 0) return bytes.subarray(0, byteLimit).toString('utf8').replace(/\uFFFD$/, '');
+  const half = Math.floor(remaining / 2);
+  const head = bytes.subarray(0, half).toString('utf8').replace(/\uFFFD$/, '');
+  const tail = bytes.subarray(bytes.length - (remaining - half)).toString('utf8').replace(/^\uFFFD+/, '');
+  return head + marker + tail;
 }
 
 /** 
