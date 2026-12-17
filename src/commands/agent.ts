@@ -1,9 +1,12 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { randomUUID } from 'crypto';
 import chalk from 'chalk';
 import { DehaConfig } from '../config';
 import { Message, OAIMessage, ToolCall, sendWithTools, sendWithToolsOpenAICompat, sanitizeHistoryForOpenAI } from '../services/ai-service';
 import { DEHA_TOOLS, executeTool, executeToolAsync, printToolCall } from '../tools';
 import { mcpManager } from '../mcp/manager';
-import { getWorkDir, isHomeDirectory, getActiveTask, setActiveTask, updateActiveTask, completeActiveTask, cancelActiveTask, getPreviousTask, ActiveTaskContext } from '../services/session-memory';
+import { getSessionStorageDir, getWorkDir, isHomeDirectory, getActiveTask, setActiveTask, updateActiveTask, completeActiveTask, cancelActiveTask, getPreviousTask, ActiveTaskContext } from '../services/session-memory';
 import { isTaskCancellation } from '../services/conversation-memory-tool';
 import { logger } from '../services/logger';
 import { safeSlice, safeJsonParse } from '../services/text-utils';
@@ -1100,13 +1103,56 @@ function compactToolResultForModel(toolName: string, result: string, stageLimit 
   const bytes = Buffer.from(result, 'utf8');
   if (bytes.length <= byteLimit) return result;
 
-  const marker = '\n[DEHA TOOL OUTPUT TRUNCATED: ' + toolName + '; request a narrower range for omitted output.]\n';
-  const remaining = byteLimit - Buffer.byteLength(marker);
-  if (remaining <= 0) return bytes.subarray(0, byteLimit).toString('utf8').replace(/\uFFFD$/, '');
-  const half = Math.floor(remaining / 2);
-  const head = bytes.subarray(0, half).toString('utf8').replace(/\uFFFD$/, '');
-  const tail = bytes.subarray(bytes.length - (remaining - half)).toString('utf8').replace(/^\uFFFD+/, '');
-  return head + marker + tail;
+  // Keep the original tool response available without rerunning the tool.
+  const directory = path.join(getSessionStorageDir(), 'tool-results');
+  const artifact = path.join(directory, randomUUID() + '.txt');
+  try {
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(artifact, bytes, { flag: 'wx', mode: 0o600 });
+  } catch {
+    return result; // If storage fails, preserve the original response.
+  }
+
+  const metadata: Record<string, unknown> = {};
+  let format = 'text';
+  try {
+    const data = JSON.parse(result);
+    format = 'json';
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      for (const key of ['ok', 'success', 'status', 'exit_code', 'exitCode', 'error', 'signal', 'job_id']) {
+        const value = data[key];
+        if (value === null || typeof value === 'boolean' || typeof value === 'number') metadata[key] = value;
+        else if (typeof value === 'string') metadata[key] = safeSlice(value, 0, 300);
+      }
+    }
+  } catch {
+    const exit = result.match(/^EXIT:\s*(-?\d+)/m);
+    if (exit) metadata.exit_code = Number(exit[1]);
+    const error = result.match(/^.*(?:HATA:|Traceback|Error:).*$/m);
+    if (error) metadata.error = safeSlice(error[0], 0, 300);
+  }
+
+  const preview = {
+    deha_tool_preview: true,
+    tool: toolName,
+    format,
+    original_bytes: bytes.length,
+    artifact,
+    read_hint: 'Use read_file with line ranges to inspect the original. For a single long line, use Python to parse or slice the artifact.',
+    metadata,
+    head: '',
+    tail: '',
+  };
+  // JSON escaping can expand excerpts. Measure the serialized preview.
+  let half = Math.floor(Math.max(0, byteLimit - Buffer.byteLength(JSON.stringify(preview))) / 2);
+  while (half > 0) {
+    preview.head = bytes.subarray(0, half).toString('utf8').replace(/\uFFFD$/, '');
+    preview.tail = bytes.subarray(bytes.length - half).toString('utf8').replace(/^\uFFFD+/, '');
+    const serialized = JSON.stringify(preview);
+    if (Buffer.byteLength(serialized) <= byteLimit) return serialized;
+    half = Math.floor(half / 2);
+  }
+  return JSON.stringify({ ...preview, head: '', tail: '' });
 }
 
 /** 
